@@ -1,0 +1,1274 @@
+"""Transactional domain repository with strict server-side financial validation."""
+
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+import aiosqlite
+
+from backend.calc import (
+    CalculationError,
+    ExpenseInput,
+    ExpenseShareInput,
+    MemberInfo,
+    MemberPeriod,
+    SplitMode,
+    TripCalculation,
+    allocate_expense,
+    calculate_trip,
+    find_orphaned_auto_expenses,
+    validate_member_periods,
+)
+from backend.db import Database
+
+
+class RepositoryError(Exception):
+    """Base repository exception."""
+
+
+class NotFoundError(RepositoryError):
+    """Requested entity does not exist."""
+
+
+class ConflictError(RepositoryError):
+    """State or concurrency conflict (active trip exists, version mismatch, already joined)."""
+
+
+class DomainValidationError(RepositoryError):
+    """Input violates business rules or financial invariants."""
+
+
+@dataclass(frozen=True, slots=True)
+class Group:
+    id: int
+    telegram_chat_id: int
+    title: str
+    default_timezone: str
+    created_at: int
+
+
+@dataclass(frozen=True, slots=True)
+class Trip:
+    id: int
+    group_id: int
+    name: str
+    status: str
+    timezone: str
+    created_by_user_id: int
+    start_at: int
+    end_at: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class TripMember:
+    id: int
+    trip_id: int
+    user_id: int
+    display_name: str
+    created_at: int
+
+
+@dataclass(frozen=True, slots=True)
+class PeriodRow:
+    id: int
+    trip_member_id: int
+    persons_x100: int
+    start_at: int
+    end_at: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class ExpenseRow:
+    id: int
+    trip_id: int
+    payer_member_id: int
+    created_by_user_id: int
+    amount_kopecks: int
+    description: str
+    spent_at: int
+    split_mode: SplitMode
+    version: int
+    idempotency_key: str | None
+    source_message_id: int | None
+    created_at: int
+    updated_at: int
+    deleted_at: int | None
+    deleted_by_user_id: int | None
+    shares: tuple[ExpenseShareInput, ...] = ()
+    receipt_photo_file_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class TripSnapshot:
+    trip: Trip
+    members: list[TripMember]
+    periods: list[PeriodRow]
+    expenses: list[ExpenseRow]  # non-deleted, ordered by spent_at ASC, id ASC
+
+
+def _validate_timezone(tz_name: str) -> str:
+    cleaned = tz_name.strip()
+    try:
+        ZoneInfo(cleaned)
+    except ZoneInfoNotFoundError as exc:
+        raise DomainValidationError(f"Неизвестный часовой пояс: {tz_name!r}") from exc
+    return cleaned
+
+
+def _row_to_group(row: aiosqlite.Row) -> Group:
+    return Group(
+        id=row["id"],
+        telegram_chat_id=row["telegram_chat_id"],
+        title=row["title"],
+        default_timezone=row["default_timezone"],
+        created_at=row["created_at"],
+    )
+
+
+def _row_to_trip(row: aiosqlite.Row) -> Trip:
+    return Trip(
+        id=row["id"],
+        group_id=row["group_id"],
+        name=row["name"],
+        status=row["status"],
+        timezone=row["timezone"],
+        created_by_user_id=row["created_by_user_id"],
+        start_at=row["start_at"],
+        end_at=row["end_at"],
+    )
+
+
+def _row_to_member(row: aiosqlite.Row) -> TripMember:
+    return TripMember(
+        id=row["id"],
+        trip_id=row["trip_id"],
+        user_id=row["user_id"],
+        display_name=row["display_name"],
+        created_at=row["created_at"],
+    )
+
+
+def _row_to_period(row: aiosqlite.Row) -> PeriodRow:
+    return PeriodRow(
+        id=row["id"],
+        trip_member_id=row["trip_member_id"],
+        persons_x100=row["persons_x100"],
+        start_at=row["start_at"],
+        end_at=row["end_at"],
+    )
+
+
+async def _fetch_expense_row(
+    conn: aiosqlite.Connection,
+    expense_id: int,
+) -> ExpenseRow:
+    cur = await conn.execute("SELECT * FROM expenses WHERE id = ?", (expense_id,))
+    row = await cur.fetchone()
+    if row is None:
+        raise NotFoundError(f"Трата {expense_id} не найдена")
+
+    cur_shares = await conn.execute(
+        """
+        SELECT trip_member_id, weight_x100, amount_kopecks
+        FROM expense_shares
+        WHERE expense_id = ?
+        ORDER BY trip_member_id
+        """,
+        (expense_id,),
+    )
+    shares = tuple(
+        ExpenseShareInput(
+            member_id=s["trip_member_id"],
+            weight_x100=s["weight_x100"],
+            amount_kopecks=s["amount_kopecks"],
+        )
+        for s in await cur_shares.fetchall()
+    )
+
+    cur_rec = await conn.execute(
+        "SELECT photo_file_id FROM expense_receipts WHERE expense_id = ?",
+        (expense_id,),
+    )
+    rec = await cur_rec.fetchone()
+    photo_file_id = rec["photo_file_id"] if rec is not None else None
+
+    return ExpenseRow(
+        id=row["id"],
+        trip_id=row["trip_id"],
+        payer_member_id=row["payer_member_id"],
+        created_by_user_id=row["created_by_user_id"],
+        amount_kopecks=row["amount_kopecks"],
+        description=row["description"],
+        spent_at=row["spent_at"],
+        split_mode=SplitMode(row["split_mode"]),
+        version=row["version"],
+        idempotency_key=row["idempotency_key"],
+        source_message_id=row["source_message_id"],
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+        deleted_at=row["deleted_at"],
+        deleted_by_user_id=row["deleted_by_user_id"],
+        shares=shares,
+        receipt_photo_file_id=photo_file_id,
+    )
+
+
+async def _require_active_trip(conn: aiosqlite.Connection, trip_id: int) -> Trip:
+    cur = await conn.execute("SELECT * FROM trips WHERE id = ?", (trip_id,))
+    row = await cur.fetchone()
+    if row is None:
+        raise NotFoundError(f"Поездка {trip_id} не найдена")
+    trip = _row_to_trip(row)
+    if trip.status != "active":
+        raise DomainValidationError(f"Поездка «{trip.name}» уже закрыта")
+    return trip
+
+
+async def _load_trip_periods(
+    conn: aiosqlite.Connection, trip_id: int
+) -> list[MemberPeriod]:
+    cur = await conn.execute(
+        """
+        SELECT mp.trip_member_id, mp.persons_x100, mp.start_at, mp.end_at
+        FROM member_periods mp
+        JOIN trip_members tm ON tm.id = mp.trip_member_id
+        WHERE tm.trip_id = ?
+        ORDER BY mp.trip_member_id, mp.start_at
+        """,
+        (trip_id,),
+    )
+    return [
+        MemberPeriod(
+            member_id=r["trip_member_id"],
+            persons_x100=r["persons_x100"],
+            start_at=r["start_at"],
+            end_at=r["end_at"],
+        )
+        for r in await cur.fetchall()
+    ]
+
+
+async def _load_active_auto_expenses(
+    conn: aiosqlite.Connection, trip_id: int
+) -> list[ExpenseInput]:
+    cur = await conn.execute(
+        """
+        SELECT id, payer_member_id, amount_kopecks, spent_at, description
+        FROM expenses
+        WHERE trip_id = ? AND deleted_at IS NULL AND split_mode = 'by_family_auto'
+        ORDER BY spent_at, id
+        """,
+        (trip_id,),
+    )
+    return [
+        ExpenseInput(
+            expense_id=r["id"],
+            payer_member_id=r["payer_member_id"],
+            amount_kopecks=r["amount_kopecks"],
+            spent_at=r["spent_at"],
+            split_mode=SplitMode.BY_FAMILY_AUTO,
+            description=r["description"],
+        )
+        for r in await cur.fetchall()
+    ]
+
+
+class TripRepository:
+    """High-level transactional operations on groups, trips, members, periods, and expenses."""
+
+    def __init__(self, db: Database, default_timezone: str = "UTC") -> None:
+        self.db = db
+        self.default_timezone = _validate_timezone(default_timezone)
+
+    # ------------------------------------------------------------------
+    # Groups
+    # ------------------------------------------------------------------
+
+    async def ensure_group(
+        self,
+        telegram_chat_id: int,
+        title: str = "",
+        default_timezone: str | None = None,
+    ) -> Group:
+        tz = (
+            _validate_timezone(default_timezone)
+            if default_timezone is not None
+            else self.default_timezone
+        )
+        now = int(time.time())
+        async with self.db.write_transaction() as conn:
+            cur = await conn.execute(
+                "SELECT * FROM groups WHERE telegram_chat_id = ?",
+                (telegram_chat_id,),
+            )
+            existing = await cur.fetchone()
+            if existing is not None:
+                if title and existing["title"] != title:
+                    await conn.execute(
+                        "UPDATE groups SET title = ? WHERE id = ?",
+                        (title, existing["id"]),
+                    )
+                    cur = await conn.execute(
+                        "SELECT * FROM groups WHERE id = ?", (existing["id"],)
+                    )
+                    existing = await cur.fetchone()
+                return _row_to_group(existing)
+
+            cur = await conn.execute(
+                """
+                INSERT INTO groups (telegram_chat_id, title, default_timezone, created_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                (telegram_chat_id, title, tz, now),
+            )
+            group_id = cur.lastrowid
+            cur = await conn.execute("SELECT * FROM groups WHERE id = ?", (group_id,))
+            row = await cur.fetchone()
+            assert row is not None
+            return _row_to_group(row)
+
+    async def get_group_by_chat_id(self, telegram_chat_id: int) -> Group | None:
+        async with self.db.read_transaction() as conn:
+            cur = await conn.execute(
+                "SELECT * FROM groups WHERE telegram_chat_id = ?",
+                (telegram_chat_id,),
+            )
+            row = await cur.fetchone()
+            return _row_to_group(row) if row is not None else None
+
+    async def migrate_group_chat_id(
+        self,
+        old_chat_id: int,
+        new_chat_id: int,
+    ) -> Group | None:
+        """Handle Telegram group -> supergroup migration without losing trips."""
+        if old_chat_id == new_chat_id:
+            return await self.get_group_by_chat_id(new_chat_id)
+
+        async with self.db.write_transaction() as conn:
+            cur_old = await conn.execute(
+                "SELECT * FROM groups WHERE telegram_chat_id = ?", (old_chat_id,)
+            )
+            old_row = await cur_old.fetchone()
+            if old_row is None:
+                return None
+
+            cur_new = await conn.execute(
+                "SELECT * FROM groups WHERE telegram_chat_id = ?", (new_chat_id,)
+            )
+            new_row = await cur_new.fetchone()
+
+            if new_row is None:
+                await conn.execute(
+                    "UPDATE groups SET telegram_chat_id = ? WHERE id = ?",
+                    (new_chat_id, old_row["id"]),
+                )
+                cur = await conn.execute(
+                    "SELECT * FROM groups WHERE id = ?", (old_row["id"],)
+                )
+                updated = await cur.fetchone()
+                assert updated is not None
+                return _row_to_group(updated)
+
+            # Edge case: a placeholder group row for new_chat_id was created before the migration event.
+            # Move trips from old group into new group if it doesn't violate single active trip.
+            cur_new_active = await conn.execute(
+                "SELECT id FROM trips WHERE group_id = ? AND status = 'active'",
+                (new_row["id"],),
+            )
+            has_new_active = await cur_new_active.fetchone() is not None
+            if has_new_active:
+                # Close old active trips? Better: refuse merging two different active trips silently.
+                cur_old_active = await conn.execute(
+                    "SELECT id FROM trips WHERE group_id = ? AND status = 'active'",
+                    (old_row["id"],),
+                )
+                if await cur_old_active.fetchone() is not None:
+                    raise ConflictError(
+                        "Невозможно мигрировать группу: в старом и новом чате есть активные поездки"
+                    )
+
+            await conn.execute(
+                "UPDATE trips SET group_id = ? WHERE group_id = ?",
+                (new_row["id"], old_row["id"]),
+            )
+            await conn.execute("DELETE FROM groups WHERE id = ?", (old_row["id"],))
+            cur = await conn.execute(
+                "SELECT * FROM groups WHERE id = ?", (new_row["id"],)
+            )
+            merged = await cur.fetchone()
+            assert merged is not None
+            return _row_to_group(merged)
+
+    # ------------------------------------------------------------------
+    # Trips
+    # ------------------------------------------------------------------
+
+    async def create_trip(
+        self,
+        *,
+        group_id: int,
+        name: str,
+        created_by_user_id: int,
+        timezone: str | None = None,
+        start_at: int | None = None,
+        copy_from_trip_id: int | None = None,
+    ) -> Trip:
+        cleaned_name = name.strip()
+        if not cleaned_name:
+            raise DomainValidationError("Название поездки не может быть пустым")
+        if len(cleaned_name) > 120:
+            raise DomainValidationError("Название поездки слишком длинное (макс. 120 символов)")
+
+        now = int(time.time()) if start_at is None else start_at
+
+        async with self.db.write_transaction() as conn:
+            cur_g = await conn.execute("SELECT * FROM groups WHERE id = ?", (group_id,))
+            group_row = await cur_g.fetchone()
+            if group_row is None:
+                raise NotFoundError(f"Группа {group_id} не найдена")
+
+            tz = _validate_timezone(timezone or group_row["default_timezone"])
+
+            cur_active = await conn.execute(
+                "SELECT id, name FROM trips WHERE group_id = ? AND status = 'active'",
+                (group_id,),
+            )
+            active = await cur_active.fetchone()
+            if active is not None:
+                raise ConflictError(
+                    f"Сперва завершите активную поездку «{active['name']}»"
+                )
+
+            cur = await conn.execute(
+                """
+                INSERT INTO trips (group_id, name, status, timezone, created_by_user_id, start_at, end_at)
+                VALUES (?, ?, 'active', ?, ?, ?, NULL)
+                """,
+                (group_id, cleaned_name, tz, created_by_user_id, now),
+            )
+            trip_id = cur.lastrowid
+            assert trip_id is not None
+
+            if copy_from_trip_id is not None:
+                cur_prev = await conn.execute(
+                    "SELECT id, group_id FROM trips WHERE id = ?",
+                    (copy_from_trip_id,),
+                )
+                prev_trip = await cur_prev.fetchone()
+                if prev_trip is None or prev_trip["group_id"] != group_id:
+                    raise NotFoundError("Предыдущая поездка для копирования не найдена")
+
+                cur_prev_members = await conn.execute(
+                    """
+                    SELECT tm.user_id, tm.display_name, (
+                        SELECT mp.persons_x100
+                        FROM member_periods mp
+                        WHERE mp.trip_member_id = tm.id
+                        ORDER BY mp.start_at DESC, mp.id DESC
+                        LIMIT 1
+                    ) AS last_persons_x100
+                    FROM trip_members tm
+                    WHERE tm.trip_id = ?
+                    ORDER BY tm.id
+                    """,
+                    (copy_from_trip_id,),
+                )
+                for pm in await cur_prev_members.fetchall():
+                    if pm["last_persons_x100"] is None:
+                        continue
+                    cur_m = await conn.execute(
+                        """
+                        INSERT INTO trip_members (trip_id, user_id, display_name, created_at)
+                        VALUES (?, ?, ?, ?)
+                        """,
+                        (trip_id, pm["user_id"], pm["display_name"], now),
+                    )
+                    new_member_id = cur_m.lastrowid
+                    await conn.execute(
+                        """
+                        INSERT INTO member_periods (trip_member_id, persons_x100, start_at, end_at)
+                        VALUES (?, ?, ?, NULL)
+                        """,
+                        (new_member_id, pm["last_persons_x100"], now),
+                    )
+
+            cur_trip = await conn.execute("SELECT * FROM trips WHERE id = ?", (trip_id,))
+            trip_row = await cur_trip.fetchone()
+            assert trip_row is not None
+            return _row_to_trip(trip_row)
+
+    async def get_active_trip(self, group_id: int) -> Trip | None:
+        async with self.db.read_transaction() as conn:
+            cur = await conn.execute(
+                "SELECT * FROM trips WHERE group_id = ? AND status = 'active'",
+                (group_id,),
+            )
+            row = await cur.fetchone()
+            return _row_to_trip(row) if row is not None else None
+
+    async def get_trip(self, trip_id: int) -> Trip | None:
+        async with self.db.read_transaction() as conn:
+            cur = await conn.execute("SELECT * FROM trips WHERE id = ?", (trip_id,))
+            row = await cur.fetchone()
+            return _row_to_trip(row) if row is not None else None
+
+    async def list_trips(self, group_id: int) -> list[Trip]:
+        async with self.db.read_transaction() as conn:
+            cur = await conn.execute(
+                "SELECT * FROM trips WHERE group_id = ? ORDER BY start_at DESC, id DESC",
+                (group_id,),
+            )
+            return [_row_to_trip(r) for r in await cur.fetchall()]
+
+    async def close_trip(self, trip_id: int, *, end_at: int | None = None) -> Trip:
+        async with self.db.write_transaction() as conn:
+            trip = await _require_active_trip(conn, trip_id)
+            close_ts = max(trip.start_at, int(time.time()) if end_at is None else end_at)
+            await conn.execute(
+                "UPDATE trips SET status = 'closed', end_at = ? WHERE id = ?",
+                (close_ts, trip_id),
+            )
+            cur = await conn.execute("SELECT * FROM trips WHERE id = ?", (trip_id,))
+            row = await cur.fetchone()
+            assert row is not None
+            return _row_to_trip(row)
+
+    # ------------------------------------------------------------------
+    # Members & Periods
+    # ------------------------------------------------------------------
+
+    async def get_member_by_user_id(
+        self, trip_id: int, user_id: int
+    ) -> TripMember | None:
+        async with self.db.read_transaction() as conn:
+            cur = await conn.execute(
+                "SELECT * FROM trip_members WHERE trip_id = ? AND user_id = ?",
+                (trip_id, user_id),
+            )
+            row = await cur.fetchone()
+            return _row_to_member(row) if row is not None else None
+
+    async def get_active_period_for_user(
+        self, trip_id: int, user_id: int, at_ts: int | None = None
+    ) -> PeriodRow | None:
+        check_ts = int(time.time()) if at_ts is None else at_ts
+        async with self.db.read_transaction() as conn:
+            cur = await conn.execute(
+                """
+                SELECT mp.*
+                FROM member_periods mp
+                JOIN trip_members tm ON tm.id = mp.trip_member_id
+                WHERE tm.trip_id = ?
+                  AND tm.user_id = ?
+                  AND mp.start_at <= ?
+                  AND (mp.end_at IS NULL OR ? < mp.end_at)
+                LIMIT 1
+                """,
+                (trip_id, user_id, check_ts, check_ts),
+            )
+            row = await cur.fetchone()
+            return _row_to_period(row) if row is not None else None
+
+    async def get_member_periods(
+        self, trip_id: int, user_id: int
+    ) -> list[PeriodRow]:
+        async with self.db.read_transaction() as conn:
+            cur = await conn.execute(
+                """
+                SELECT mp.*
+                FROM member_periods mp
+                JOIN trip_members tm ON tm.id = mp.trip_member_id
+                WHERE tm.trip_id = ? AND tm.user_id = ?
+                ORDER BY mp.start_at ASC, mp.id ASC
+                """,
+                (trip_id, user_id),
+            )
+            return [_row_to_period(r) for r in await cur.fetchall()]
+
+    async def count_active_expenses(self, trip_id: int) -> int:
+        async with self.db.read_transaction() as conn:
+            cur = await conn.execute(
+                "SELECT COUNT(*) AS cnt FROM expenses WHERE trip_id = ? AND deleted_at IS NULL",
+                (trip_id,),
+            )
+            row = await cur.fetchone()
+            return int(row["cnt"]) if row is not None else 0
+
+    async def join_trip(
+        self,
+        *,
+        trip_id: int,
+        user_id: int,
+        display_name: str,
+        persons_x100: int,
+        start_at: int | None = None,
+    ) -> tuple[TripMember, PeriodRow]:
+        cleaned_name = display_name.strip() or f"User {user_id}"
+        if persons_x100 <= 0:
+            raise DomainValidationError("Доля участников должна быть больше нуля")
+
+        now = int(time.time())
+        period_start = now if start_at is None else start_at
+
+        async with self.db.write_transaction() as conn:
+            await _require_active_trip(conn, trip_id)
+
+            cur_m = await conn.execute(
+                "SELECT * FROM trip_members WHERE trip_id = ? AND user_id = ?",
+                (trip_id, user_id),
+            )
+            member_row = await cur_m.fetchone()
+
+            if member_row is None:
+                cur_ins = await conn.execute(
+                    """
+                    INSERT INTO trip_members (trip_id, user_id, display_name, created_at)
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    (trip_id, user_id, cleaned_name, now),
+                )
+                member_id = cur_ins.lastrowid
+                assert member_id is not None
+                cur_m = await conn.execute(
+                    "SELECT * FROM trip_members WHERE id = ?", (member_id,)
+                )
+                member_row = await cur_m.fetchone()
+                assert member_row is not None
+            else:
+                member_id = member_row["id"]
+                cur_open = await conn.execute(
+                    "SELECT id FROM member_periods WHERE trip_member_id = ? AND end_at IS NULL",
+                    (member_id,),
+                )
+                if await cur_open.fetchone() is not None:
+                    raise ConflictError("Вы уже участвуете в этой поездке")
+
+                cur_existing = await conn.execute(
+                    "SELECT persons_x100, start_at, end_at FROM member_periods WHERE trip_member_id = ?",
+                    (member_id,),
+                )
+                existing_periods = [
+                    MemberPeriod(
+                        member_id=member_id,
+                        persons_x100=r["persons_x100"],
+                        start_at=r["start_at"],
+                        end_at=r["end_at"],
+                    )
+                    for r in await cur_existing.fetchall()
+                ]
+                existing_periods.append(
+                    MemberPeriod(
+                        member_id=member_id,
+                        persons_x100=persons_x100,
+                        start_at=period_start,
+                        end_at=None,
+                    )
+                )
+                try:
+                    validate_member_periods(existing_periods)
+                except CalculationError as exc:
+                    raise DomainValidationError(str(exc)) from exc
+
+            cur_p = await conn.execute(
+                """
+                INSERT INTO member_periods (trip_member_id, persons_x100, start_at, end_at)
+                VALUES (?, ?, ?, NULL)
+                """,
+                (member_id, persons_x100, period_start),
+            )
+            period_id = cur_p.lastrowid
+            cur_p_row = await conn.execute(
+                "SELECT * FROM member_periods WHERE id = ?", (period_id,)
+            )
+            period_row = await cur_p_row.fetchone()
+            assert period_row is not None
+
+            return _row_to_member(member_row), _row_to_period(period_row)
+
+    async def leave_trip(
+        self,
+        *,
+        trip_id: int,
+        user_id: int,
+        end_at: int | None = None,
+    ) -> PeriodRow:
+        leave_ts = int(time.time()) if end_at is None else end_at
+
+        async with self.db.write_transaction() as conn:
+            await _require_active_trip(conn, trip_id)
+
+            cur_m = await conn.execute(
+                "SELECT id FROM trip_members WHERE trip_id = ? AND user_id = ?",
+                (trip_id, user_id),
+            )
+            member_row = await cur_m.fetchone()
+            if member_row is None:
+                raise NotFoundError("Вы не участвуете в активной поездке")
+
+            member_id = member_row["id"]
+            cur_p = await conn.execute(
+                """
+                SELECT * FROM member_periods
+                WHERE trip_member_id = ? AND end_at IS NULL
+                ORDER BY start_at DESC
+                LIMIT 1
+                """,
+                (member_id,),
+            )
+            open_period = await cur_p.fetchone()
+            if open_period is None:
+                raise ConflictError("Вы уже вышли из поездки")
+
+            if leave_ts < open_period["start_at"]:
+                raise DomainValidationError(
+                    "Время выхода не может быть раньше начала участия"
+                )
+            effective_end = (
+                open_period["start_at"] + 1
+                if leave_ts == open_period["start_at"]
+                else leave_ts
+            )
+
+            # Build prospective periods and ensure no by_family_auto expense becomes orphaned.
+            all_periods = await _load_trip_periods(conn, trip_id)
+            prospective: list[MemberPeriod] = []
+            for p in all_periods:
+                if (
+                    p.member_id == member_id
+                    and p.start_at == open_period["start_at"]
+                    and p.end_at is None
+                ):
+                    prospective.append(
+                        MemberPeriod(
+                            member_id=p.member_id,
+                            persons_x100=p.persons_x100,
+                            start_at=p.start_at,
+                            end_at=effective_end,
+                        )
+                    )
+                else:
+                    prospective.append(p)
+
+            auto_expenses = await _load_active_auto_expenses(conn, trip_id)
+            orphaned = find_orphaned_auto_expenses(prospective, auto_expenses)
+            if orphaned:
+                raise DomainValidationError(
+                    "Нельзя выйти в этот момент: останутся общие траты без активных участников"
+                )
+
+            await conn.execute(
+                "UPDATE member_periods SET end_at = ? WHERE id = ?",
+                (effective_end, open_period["id"]),
+            )
+            cur_upd = await conn.execute(
+                "SELECT * FROM member_periods WHERE id = ?", (open_period["id"],)
+            )
+            updated = await cur_upd.fetchone()
+            assert updated is not None
+            return _row_to_period(updated)
+
+    async def replace_member_periods(
+        self,
+        *,
+        trip_id: int,
+        trip_member_id: int,
+        periods: list[tuple[int, int, int | None]],
+    ) -> list[PeriodRow]:
+        """Atomically replace all periods of a member after validating no overlaps and no orphaned auto expenses.
+
+        Each tuple in `periods` is `(persons_x100, start_at, end_at)`.
+        """
+        async with self.db.write_transaction() as conn:
+            await _require_active_trip(conn, trip_id)
+
+            cur_m = await conn.execute(
+                "SELECT id FROM trip_members WHERE id = ? AND trip_id = ?",
+                (trip_member_id, trip_id),
+            )
+            if await cur_m.fetchone() is None:
+                raise NotFoundError("Участник поездки не найден")
+
+            replacement = [
+                MemberPeriod(
+                    member_id=trip_member_id,
+                    persons_x100=p_x100,
+                    start_at=s_at,
+                    end_at=e_at,
+                )
+                for p_x100, s_at, e_at in periods
+            ]
+            try:
+                validate_member_periods(replacement)
+            except CalculationError as exc:
+                raise DomainValidationError(str(exc)) from exc
+
+            existing_all = await _load_trip_periods(conn, trip_id)
+            prospective = [
+                p for p in existing_all if p.member_id != trip_member_id
+            ] + replacement
+
+            auto_expenses = await _load_active_auto_expenses(conn, trip_id)
+            orphaned = find_orphaned_auto_expenses(prospective, auto_expenses)
+            if orphaned:
+                raise DomainValidationError(
+                    "Правка интервалов запрещена: общие траты "
+                    f"{orphaned} останутся без активных участников"
+                )
+
+            await conn.execute(
+                "DELETE FROM member_periods WHERE trip_member_id = ?",
+                (trip_member_id,),
+            )
+            inserted: list[PeriodRow] = []
+            for p in sorted(replacement, key=lambda x: x.start_at):
+                cur_ins = await conn.execute(
+                    """
+                    INSERT INTO member_periods (trip_member_id, persons_x100, start_at, end_at)
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    (trip_member_id, p.persons_x100, p.start_at, p.end_at),
+                )
+                assert cur_ins.lastrowid is not None
+                inserted.append(
+                    PeriodRow(
+                        id=cur_ins.lastrowid,
+                        trip_member_id=trip_member_id,
+                        persons_x100=p.persons_x100,
+                        start_at=p.start_at,
+                        end_at=p.end_at,
+                    )
+                )
+            return inserted
+
+    async def rename_member(
+        self, *, trip_id: int, trip_member_id: int, display_name: str
+    ) -> TripMember:
+        cleaned = display_name.strip()
+        if not cleaned:
+            raise DomainValidationError("Имя семьи не может быть пустым")
+        if len(cleaned) > 80:
+            raise DomainValidationError("Имя семьи слишком длинное (макс. 80 символов)")
+
+        async with self.db.write_transaction() as conn:
+            await _require_active_trip(conn, trip_id)
+            cur = await conn.execute(
+                "UPDATE trip_members SET display_name = ? WHERE id = ? AND trip_id = ?",
+                (cleaned, trip_member_id, trip_id),
+            )
+            if cur.rowcount == 0:
+                raise NotFoundError("Участник поездки не найден")
+            cur_m = await conn.execute(
+                "SELECT * FROM trip_members WHERE id = ?", (trip_member_id,)
+            )
+            row = await cur_m.fetchone()
+            assert row is not None
+            return _row_to_member(row)
+
+    # ------------------------------------------------------------------
+    # Expenses
+    # ------------------------------------------------------------------
+
+    async def create_expense(
+        self,
+        *,
+        trip_id: int,
+        payer_member_id: int,
+        created_by_user_id: int,
+        amount_kopecks: int,
+        description: str,
+        spent_at: int | None = None,
+        split_mode: SplitMode = SplitMode.BY_FAMILY_AUTO,
+        shares: tuple[ExpenseShareInput, ...] = (),
+        idempotency_key: str | None = None,
+        source_message_id: int | None = None,
+        receipt_photo_file_id: str | None = None,
+    ) -> tuple[ExpenseRow, bool]:
+        """Create an expense atomically. Returns `(expense, created)` where `created=False` on duplicate."""
+        cleaned_desc = description.strip()
+        if not cleaned_desc:
+            raise DomainValidationError("Описание траты не может быть пустым")
+        if amount_kopecks <= 0:
+            raise DomainValidationError("Сумма траты должна быть больше нуля")
+
+        now = int(time.time())
+        ts = now if spent_at is None else spent_at
+
+        async with self.db.write_transaction() as conn:
+            # 1. Check idempotency / source_message_id deduplication first.
+            if idempotency_key is not None:
+                cur_dup = await conn.execute(
+                    "SELECT id FROM expenses WHERE trip_id = ? AND idempotency_key = ?",
+                    (trip_id, idempotency_key),
+                )
+                dup = await cur_dup.fetchone()
+                if dup is not None:
+                    return await _fetch_expense_row(conn, dup["id"]), False
+
+            if source_message_id is not None:
+                cur_dup = await conn.execute(
+                    "SELECT id FROM expenses WHERE trip_id = ? AND source_message_id = ?",
+                    (trip_id, source_message_id),
+                )
+                dup = await cur_dup.fetchone()
+                if dup is not None:
+                    return await _fetch_expense_row(conn, dup["id"]), False
+
+            # 2. Verify trip is active.
+            await _require_active_trip(conn, trip_id)
+
+            # 3. Verify members and financial allocation invariants.
+            cur_members = await conn.execute(
+                "SELECT id FROM trip_members WHERE trip_id = ?", (trip_id,)
+            )
+            known_member_ids = {r["id"] for r in await cur_members.fetchall()}
+            if payer_member_id not in known_member_ids:
+                raise DomainValidationError("Плательщик не является участником поездки")
+
+            periods = await _load_trip_periods(conn, trip_id)
+            candidate = ExpenseInput(
+                expense_id=0,
+                payer_member_id=payer_member_id,
+                amount_kopecks=amount_kopecks,
+                spent_at=ts,
+                split_mode=split_mode,
+                shares=shares,
+                description=cleaned_desc,
+            )
+            try:
+                allocate_expense(candidate, periods, known_member_ids=known_member_ids)
+            except CalculationError as exc:
+                raise DomainValidationError(str(exc)) from exc
+
+            # 4. Persist expense + shares + optional receipt photo_file_id.
+            cur_ins = await conn.execute(
+                """
+                INSERT INTO expenses (
+                    trip_id, payer_member_id, created_by_user_id,
+                    amount_kopecks, description, spent_at, split_mode,
+                    version, idempotency_key, source_message_id,
+                    created_at, updated_at, deleted_at, deleted_by_user_id
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, NULL, NULL)
+                """,
+                (
+                    trip_id,
+                    payer_member_id,
+                    created_by_user_id,
+                    amount_kopecks,
+                    cleaned_desc,
+                    ts,
+                    split_mode.value,
+                    idempotency_key,
+                    source_message_id,
+                    now,
+                    now,
+                ),
+            )
+            expense_id = cur_ins.lastrowid
+            assert expense_id is not None
+
+            if split_mode != SplitMode.BY_FAMILY_AUTO:
+                for share in shares:
+                    await conn.execute(
+                        """
+                        INSERT INTO expense_shares (expense_id, trip_member_id, weight_x100, amount_kopecks)
+                        VALUES (?, ?, ?, ?)
+                        """,
+                        (expense_id, share.member_id, share.weight_x100, share.amount_kopecks),
+                    )
+
+            if receipt_photo_file_id:
+                await conn.execute(
+                    """
+                    INSERT INTO expense_receipts (expense_id, trip_id, photo_file_id, fetch_status, created_at)
+                    VALUES (?, ?, ?, 'photo_only', ?)
+                    """,
+                    (expense_id, trip_id, receipt_photo_file_id, now),
+                )
+
+            return await _fetch_expense_row(conn, expense_id), True
+
+    async def update_expense(
+        self,
+        *,
+        trip_id: int,
+        expense_id: int,
+        expected_version: int,
+        payer_member_id: int,
+        amount_kopecks: int,
+        description: str,
+        spent_at: int,
+        split_mode: SplitMode,
+        shares: tuple[ExpenseShareInput, ...] = (),
+    ) -> ExpenseRow:
+        cleaned_desc = description.strip()
+        if not cleaned_desc:
+            raise DomainValidationError("Описание траты не может быть пустым")
+        if amount_kopecks <= 0:
+            raise DomainValidationError("Сумма траты должна быть больше нуля")
+
+        now = int(time.time())
+
+        async with self.db.write_transaction() as conn:
+            await _require_active_trip(conn, trip_id)
+
+            cur = await conn.execute(
+                "SELECT * FROM expenses WHERE id = ? AND trip_id = ?",
+                (expense_id, trip_id),
+            )
+            existing = await cur.fetchone()
+            if existing is None or existing["deleted_at"] is not None:
+                raise NotFoundError("Трата не найдена или уже удалена")
+
+            if existing["version"] != expected_version:
+                raise ConflictError(
+                    "Трата была изменена другим пользователем. Обновите данные и попробуйте снова."
+                )
+
+            cur_members = await conn.execute(
+                "SELECT id FROM trip_members WHERE trip_id = ?", (trip_id,)
+            )
+            known_member_ids = {r["id"] for r in await cur_members.fetchall()}
+            periods = await _load_trip_periods(conn, trip_id)
+
+            candidate = ExpenseInput(
+                expense_id=expense_id,
+                payer_member_id=payer_member_id,
+                amount_kopecks=amount_kopecks,
+                spent_at=spent_at,
+                split_mode=split_mode,
+                shares=shares,
+                description=cleaned_desc,
+            )
+            try:
+                allocate_expense(candidate, periods, known_member_ids=known_member_ids)
+            except CalculationError as exc:
+                raise DomainValidationError(str(exc)) from exc
+
+            await conn.execute(
+                """
+                UPDATE expenses
+                SET payer_member_id = ?,
+                    amount_kopecks = ?,
+                    description = ?,
+                    spent_at = ?,
+                    split_mode = ?,
+                    version = version + 1,
+                    updated_at = ?
+                WHERE id = ? AND version = ?
+                """,
+                (
+                    payer_member_id,
+                    amount_kopecks,
+                    cleaned_desc,
+                    spent_at,
+                    split_mode.value,
+                    now,
+                    expense_id,
+                    expected_version,
+                ),
+            )
+
+            await conn.execute(
+                "DELETE FROM expense_shares WHERE expense_id = ?", (expense_id,)
+            )
+            if split_mode != SplitMode.BY_FAMILY_AUTO:
+                for share in shares:
+                    await conn.execute(
+                        """
+                        INSERT INTO expense_shares (expense_id, trip_member_id, weight_x100, amount_kopecks)
+                        VALUES (?, ?, ?, ?)
+                        """,
+                        (expense_id, share.member_id, share.weight_x100, share.amount_kopecks),
+                    )
+
+            return await _fetch_expense_row(conn, expense_id)
+
+    async def soft_delete_expense(
+        self,
+        *,
+        trip_id: int,
+        expense_id: int,
+        deleted_by_user_id: int,
+        expected_version: int | None = None,
+    ) -> ExpenseRow:
+        now = int(time.time())
+        async with self.db.write_transaction() as conn:
+            await _require_active_trip(conn, trip_id)
+
+            cur = await conn.execute(
+                "SELECT * FROM expenses WHERE id = ? AND trip_id = ?",
+                (expense_id, trip_id),
+            )
+            existing = await cur.fetchone()
+            if existing is None or existing["deleted_at"] is not None:
+                raise NotFoundError("Трата не найдена или уже удалена")
+
+            if expected_version is not None and existing["version"] != expected_version:
+                raise ConflictError(
+                    "Трата была изменена другим пользователем. Обновите данные и попробуйте снова."
+                )
+
+            await conn.execute(
+                """
+                UPDATE expenses
+                SET deleted_at = ?,
+                    deleted_by_user_id = ?,
+                    updated_at = ?,
+                    version = version + 1
+                WHERE id = ?
+                """,
+                (now, deleted_by_user_id, now, expense_id),
+            )
+            return await _fetch_expense_row(conn, expense_id)
+
+    async def get_expense_by_source_message(
+        self, trip_id: int, source_message_id: int
+    ) -> ExpenseRow | None:
+        async with self.db.read_transaction() as conn:
+            cur = await conn.execute(
+                """
+                SELECT id FROM expenses
+                WHERE trip_id = ? AND source_message_id = ? AND deleted_at IS NULL
+                """,
+                (trip_id, source_message_id),
+            )
+            row = await cur.fetchone()
+            if row is None:
+                return None
+            return await _fetch_expense_row(conn, row["id"])
+
+    # ------------------------------------------------------------------
+    # Read snapshots & calculations
+    # ------------------------------------------------------------------
+
+    async def get_trip_snapshot(self, trip_id: int) -> TripSnapshot:
+        async with self.db.read_transaction() as conn:
+            cur_t = await conn.execute("SELECT * FROM trips WHERE id = ?", (trip_id,))
+            t_row = await cur_t.fetchone()
+            if t_row is None:
+                raise NotFoundError(f"Поездка {trip_id} не найдена")
+            trip = _row_to_trip(t_row)
+
+            cur_m = await conn.execute(
+                "SELECT * FROM trip_members WHERE trip_id = ? ORDER BY id",
+                (trip_id,),
+            )
+            members = [_row_to_member(r) for r in await cur_m.fetchall()]
+
+            cur_p = await conn.execute(
+                """
+                SELECT mp.*
+                FROM member_periods mp
+                JOIN trip_members tm ON tm.id = mp.trip_member_id
+                WHERE tm.trip_id = ?
+                ORDER BY mp.trip_member_id, mp.start_at, mp.id
+                """,
+                (trip_id,),
+            )
+            periods = [_row_to_period(r) for r in await cur_p.fetchall()]
+
+            cur_e = await conn.execute(
+                """
+                SELECT e.*, r.photo_file_id
+                FROM expenses e
+                LEFT JOIN expense_receipts r ON r.expense_id = e.id
+                WHERE e.trip_id = ? AND e.deleted_at IS NULL
+                ORDER BY e.spent_at ASC, e.id ASC
+                """,
+                (trip_id,),
+            )
+            exp_rows = await cur_e.fetchall()
+
+            cur_s = await conn.execute(
+                """
+                SELECT es.expense_id, es.trip_member_id, es.weight_x100, es.amount_kopecks
+                FROM expense_shares es
+                JOIN expenses e ON e.id = es.expense_id
+                WHERE e.trip_id = ? AND e.deleted_at IS NULL
+                ORDER BY es.expense_id, es.trip_member_id
+                """,
+                (trip_id,),
+            )
+            shares_by_expense: dict[int, list[ExpenseShareInput]] = {}
+            for sr in await cur_s.fetchall():
+                shares_by_expense.setdefault(sr["expense_id"], []).append(
+                    ExpenseShareInput(
+                        member_id=sr["trip_member_id"],
+                        weight_x100=sr["weight_x100"],
+                        amount_kopecks=sr["amount_kopecks"],
+                    )
+                )
+
+            expenses = [
+                ExpenseRow(
+                    id=r["id"],
+                    trip_id=r["trip_id"],
+                    payer_member_id=r["payer_member_id"],
+                    created_by_user_id=r["created_by_user_id"],
+                    amount_kopecks=r["amount_kopecks"],
+                    description=r["description"],
+                    spent_at=r["spent_at"],
+                    split_mode=SplitMode(r["split_mode"]),
+                    version=r["version"],
+                    idempotency_key=r["idempotency_key"],
+                    source_message_id=r["source_message_id"],
+                    created_at=r["created_at"],
+                    updated_at=r["updated_at"],
+                    deleted_at=r["deleted_at"],
+                    deleted_by_user_id=r["deleted_by_user_id"],
+                    shares=tuple(shares_by_expense.get(r["id"], ())),
+                    receipt_photo_file_id=r["photo_file_id"],
+                )
+                for r in exp_rows
+            ]
+
+            return TripSnapshot(
+                trip=trip,
+                members=members,
+                periods=periods,
+                expenses=expenses,
+            )
+
+    async def calculate_trip_by_id(
+        self, trip_id: int
+    ) -> tuple[TripSnapshot, TripCalculation]:
+        snapshot = await self.get_trip_snapshot(trip_id)
+        calc_members = [
+            MemberInfo(
+                member_id=m.id,
+                user_id=m.user_id,
+                display_name=m.display_name,
+            )
+            for m in snapshot.members
+        ]
+        calc_periods = [
+            MemberPeriod(
+                member_id=p.trip_member_id,
+                persons_x100=p.persons_x100,
+                start_at=p.start_at,
+                end_at=p.end_at,
+            )
+            for p in snapshot.periods
+        ]
+        calc_expenses = [
+            ExpenseInput(
+                expense_id=e.id,
+                payer_member_id=e.payer_member_id,
+                amount_kopecks=e.amount_kopecks,
+                spent_at=e.spent_at,
+                split_mode=e.split_mode,
+                shares=e.shares,
+                description=e.description,
+            )
+            for e in snapshot.expenses
+        ]
+        result = calculate_trip(
+            members=calc_members,
+            periods=calc_periods,
+            expenses=calc_expenses,
+        )
+        return snapshot, result

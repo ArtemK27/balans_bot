@@ -1,0 +1,795 @@
+"""aiogram 3 router implementing all balans_bot v2 chat commands and callbacks."""
+
+from __future__ import annotations
+
+import html
+import logging
+import re
+import time
+from dataclasses import dataclass
+
+from aiogram import Bot, F, Router
+from aiogram.enums import ChatType, ParseMode
+from aiogram.exceptions import TelegramAPIError
+from aiogram.filters import Command, StateFilter
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup
+from aiogram.types import BufferedInputFile, CallbackQuery, Message, ReactionTypeEmoji
+
+from backend.backup import BackupService
+from backend.bot.keyboards import (
+    end_trip_confirm_keyboard,
+    join_timing_keyboard,
+    leave_trip_confirm_keyboard,
+    mini_app_keyboard,
+)
+from backend.bot.permissions import ChatPermissionChecker, PermissionCheckError
+from backend.calc import (
+    SplitMode,
+    TripCalculation,
+    format_persons,
+    format_rubles,
+)
+from backend.parsers import ParseError, parse_amount_kopecks, parse_persons_x100
+from backend.report import render_balans_html
+from backend.repository import (
+    ConflictError,
+    DomainValidationError,
+    NotFoundError,
+    TripRepository,
+    TripSnapshot,
+)
+from backend.settings import Settings
+
+logger = logging.getLogger(__name__)
+
+# Matches Latin /a and Cyrillic /а (optionally with @bot_username), on text or photo caption.
+_ADD_CMD_RE = re.compile(
+    r"^/(?:a|а)(?:@([a-zA-Z0-9_]+))?(?:\s+([\s\S]*))?$",
+    re.IGNORECASE,
+)
+
+
+class StartTripStates(StatesGroup):
+    waiting_name = State()
+
+
+@dataclass
+class BotContext:
+    repo: TripRepository
+    settings: Settings
+    permissions: ChatPermissionChecker
+    backup_service: BackupService | None = None
+    bot_username: str = ""
+
+
+def _is_group(message: Message) -> bool:
+    return message.chat.type in (ChatType.GROUP, ChatType.SUPERGROUP)
+
+
+def _display_name_for_message(message: Message) -> str:
+    if message.from_user is None:
+        return "Участник"
+    return message.from_user.full_name or message.from_user.first_name or f"User {message.from_user.id}"
+
+
+def _is_anonymous_group_admin(message: Message) -> bool:
+    return (
+        message.sender_chat is not None
+        and message.sender_chat.id == message.chat.id
+    )
+
+
+async def _ensure_admin(
+    ctx: BotContext,
+    bot: Bot,
+    chat_id: int,
+    user_id: int,
+    *,
+    is_anonymous_admin: bool = False,
+) -> tuple[bool, str | None]:
+    if is_anonymous_admin:
+        return True, None
+    try:
+        allowed = await ctx.permissions.is_admin(bot, chat_id, user_id)
+    except PermissionCheckError as exc:
+        return False, str(exc)
+    if not allowed:
+        return False, "Эта команда доступна только администраторам группы."
+    return True, None
+
+
+def format_status_text(snapshot: TripSnapshot, calc: TripCalculation) -> str:
+    """Format the Telegram HTML summary for /status and closed-trip recap."""
+    trip = snapshot.trip
+    member_by_id = {m.id: m for m in snapshot.members}
+    open_period_by_member = {
+        p.trip_member_id: p.persons_x100
+        for p in snapshot.periods
+        if p.end_at is None
+    }
+
+    lines = [
+        f"<b>Поездка «{html.escape(trip.name)}»</b>",
+        (
+            f"Всего потрачено: <b>{html.escape(format_rubles(calc.total_kopecks))}</b> "
+            f"(трат: {len(snapshot.expenses)})"
+        ),
+    ]
+
+    if not snapshot.members:
+        lines.append("\nУчастников пока нет. Присоединяйтесь командой /join &lt;доля&gt;.")
+        return "\n".join(lines)
+
+    lines.append("\n<b>Балансы:</b>")
+    for m in snapshot.members:
+        bal = calc.balances[m.id]
+        active_persons = open_period_by_member.get(m.id)
+        share_tag = (
+            f" ({format_persons(active_persons)})"
+            if active_persons is not None
+            else " (вышел)"
+        )
+        lines.append(
+            f"• {html.escape(m.display_name)}{html.escape(share_tag)}: "
+            f"<b>{html.escape(format_rubles(bal.balance_kopecks, signed=True))}</b>"
+        )
+
+    lines.append("\n<b>Кто кому должен:</b>")
+    if calc.transfers:
+        for tr in calc.transfers:
+            src = html.escape(member_by_id[tr.from_member_id].display_name)
+            dst = html.escape(member_by_id[tr.to_member_id].display_name)
+            amt = html.escape(format_rubles(tr.amount_kopecks))
+            lines.append(f"• {src} → {dst}: <b>{amt}</b>")
+    else:
+        lines.append("Все расчёты сведены в ноль.")
+
+    return "\n".join(lines)
+
+
+def _match_add_command(text: str | None, bot_username: str) -> re.Match[str] | None:
+    if not text:
+        return None
+    match = _ADD_CMD_RE.match(text.strip())
+    if not match:
+        return None
+    mention = match.group(1)
+    if mention and bot_username and mention.lower() != bot_username.lower():
+        return None
+    return match
+
+
+def build_router(ctx: BotContext) -> Router:
+    """Create and configure the main aiogram 3 router."""
+    router = Router(name="balans_main")
+
+    # ------------------------------------------------------------------
+    # Group migration: group -> supergroup
+    # ------------------------------------------------------------------
+
+    @router.message(F.migrate_to_chat_id)
+    async def on_migrate_to_supergroup(message: Message) -> None:
+        new_chat_id = message.migrate_to_chat_id
+        if new_chat_id is None:
+            return
+        try:
+            migrated = await ctx.repo.migrate_group_chat_id(message.chat.id, new_chat_id)
+            logger.info(
+                "Migrated Telegram chat_id %s -> %s (group=%s)",
+                message.chat.id,
+                new_chat_id,
+                migrated.id if migrated else None,
+            )
+        except ConflictError as exc:
+            logger.error("Chat migration conflict %s -> %s: %s", message.chat.id, new_chat_id, exc)
+
+    # ------------------------------------------------------------------
+    # /help and /cancel
+    # ------------------------------------------------------------------
+
+    @router.message(Command("help"))
+    async def cmd_help(message: Message) -> None:
+        text = (
+            "<b>balans_bot — учёт общих расходов в поездках</b>\n\n"
+            "<b>Для администратора группы:</b>\n"
+            "/start [название] — начать новую поездку\n"
+            "/end — завершить текущую поездку\n\n"
+            "<b>Для всех участников:</b>\n"
+            "/join &lt;доля&gt; — присоединиться (например, <code>/join 2</code> или <code>/join 2.5</code>)\n"
+            "/leave — выйти из поездки\n"
+            "/a &lt;сумма&gt; &lt;описание&gt; — добавить трату (работают <code>/а</code>, <code>1200+350</code>, "
+            "<code>5664,50</code>, <code>5664р</code> и подпись к фото чека)\n"
+            "/status — текущие балансы и кто кому должен\n"
+            "/balans — подробный HTML-отчёт\n"
+            "/app — открыть Mini App"
+        )
+        await message.answer(text, parse_mode=ParseMode.HTML)
+
+    @router.message(Command("cancel"), StateFilter("*"))
+    async def cmd_cancel(message: Message, state: FSMContext) -> None:
+        current = await state.get_state()
+        if current is None:
+            return
+        await state.clear()
+        await message.answer("Действие отменено.")
+
+    # ------------------------------------------------------------------
+    # /backup (private chat from BACKUP_CHAT_ID only)
+    # ------------------------------------------------------------------
+
+    @router.message(Command("backup"), F.chat.type == ChatType.PRIVATE)
+    async def cmd_backup(message: Message) -> None:
+        if (
+            ctx.settings.backup_chat_id is None
+            or message.chat.id != ctx.settings.backup_chat_id
+        ):
+            await message.answer("Команда /backup доступна только владельцу бэкапов.")
+            return
+
+        if ctx.backup_service is None:
+            await message.answer("Сервис бэкапов не инициализирован.")
+            return
+
+        await message.answer("Создаю резервную копию БД...")
+        try:
+            result = await ctx.backup_service.run_backup(reason="manual")
+        except Exception as exc:
+            logger.exception("Manual backup failed")
+            await message.answer(f"Ошибка создания бэкапа: {html.escape(str(exc))}")
+            return
+
+        if result.sink_errors:
+            await message.answer(
+                "Локальный бэкап создан, но возникла ошибка отправки:\n"
+                + "\n".join(result.sink_errors)
+            )
+
+    # ------------------------------------------------------------------
+    # /start [name]
+    # ------------------------------------------------------------------
+
+    @router.message(Command("start"))
+    async def cmd_start(message: Message, bot: Bot, state: FSMContext) -> None:
+        if not _is_group(message):
+            await message.answer(
+                "Добавьте меня в групповой чат, отключите Privacy Mode (или выдайте права админа) "
+                "и запустите /start там. Подробнее: /help"
+            )
+            return
+
+        if message.from_user is None:
+            return
+
+        allowed, err = await _ensure_admin(
+            ctx,
+            bot,
+            message.chat.id,
+            message.from_user.id,
+            is_anonymous_admin=_is_anonymous_group_admin(message),
+        )
+        if not allowed:
+            await message.answer(err or "Недостаточно прав.")
+            return
+
+        group = await ctx.repo.ensure_group(message.chat.id, message.chat.title or "")
+        active = await ctx.repo.get_active_trip(group.id)
+        if active is not None:
+            await message.answer(
+                f"Сперва завершите активную поездку «{html.escape(active.name)}» командой /end.",
+                parse_mode=ParseMode.HTML,
+            )
+            return
+
+        parts = (message.text or "").split(maxsplit=1)
+        if len(parts) == 2 and parts[1].strip():
+            trip_name = parts[1].strip()
+            try:
+                trip = await ctx.repo.create_trip(
+                    group_id=group.id,
+                    name=trip_name,
+                    created_by_user_id=message.from_user.id,
+                )
+            except (ConflictError, DomainValidationError) as exc:
+                await message.answer(str(exc))
+                return
+            await state.clear()
+            await message.answer(
+                f"Поездка <b>«{html.escape(trip.name)}»</b> создана!\n"
+                "Участники могут присоединиться командой <code>/join &lt;доля&gt;</code>.",
+                parse_mode=ParseMode.HTML,
+            )
+            return
+
+        await state.set_state(StartTripStates.waiting_name)
+        await message.answer("Введите название новой поездки (или /cancel для отмены):")
+
+    @router.message(StartTripStates.waiting_name, F.text)
+    async def on_trip_name_input(message: Message, state: FSMContext) -> None:
+        if not _is_group(message) or message.from_user is None or not message.text:
+            return
+        text = message.text.strip()
+        if text.startswith("/"):
+            return
+
+        group = await ctx.repo.ensure_group(message.chat.id, message.chat.title or "")
+        try:
+            trip = await ctx.repo.create_trip(
+                group_id=group.id,
+                name=text,
+                created_by_user_id=message.from_user.id,
+            )
+        except (ConflictError, DomainValidationError) as exc:
+            await message.answer(str(exc))
+            await state.clear()
+            return
+
+        await state.clear()
+        await message.answer(
+            f"Поездка <b>«{html.escape(trip.name)}»</b> создана!\n"
+            "Участники могут присоединиться командой <code>/join &lt;доля&gt;</code>.",
+            parse_mode=ParseMode.HTML,
+        )
+
+    # ------------------------------------------------------------------
+    # /end (with inline confirmation)
+    # ------------------------------------------------------------------
+
+    @router.message(Command("end"))
+    async def cmd_end(message: Message, bot: Bot) -> None:
+        if not _is_group(message) or message.from_user is None:
+            await message.answer("Команда работает только в групповом чате.")
+            return
+
+        allowed, err = await _ensure_admin(
+            ctx,
+            bot,
+            message.chat.id,
+            message.from_user.id,
+            is_anonymous_admin=_is_anonymous_group_admin(message),
+        )
+        if not allowed:
+            await message.answer(err or "Недостаточно прав.")
+            return
+
+        group = await ctx.repo.ensure_group(message.chat.id, message.chat.title or "")
+        active = await ctx.repo.get_active_trip(group.id)
+        if active is None:
+            await message.answer("Активных поездок нет.")
+            return
+
+        snapshot, calc = await ctx.repo.calculate_trip_by_id(active.id)
+        await message.answer(
+            f"Завершить поездку <b>«{html.escape(active.name)}»</b>?\n"
+            f"Трат: {len(snapshot.expenses)}, всего: {html.escape(format_rubles(calc.total_kopecks))}.\n"
+            "После закрытия поездка перейдёт в режим чтения (архив).",
+            parse_mode=ParseMode.HTML,
+            reply_markup=end_trip_confirm_keyboard(active.id, message.from_user.id),
+        )
+
+    @router.callback_query(F.data.startswith("end_ok:"))
+    async def cb_end_ok(callback: CallbackQuery, bot: Bot) -> None:
+        if callback.message is None or callback.data is None:
+            return
+        parts = callback.data.split(":")
+        if len(parts) != 3:
+            await callback.answer("Некорректные данные кнопки.", show_alert=True)
+            return
+        trip_id = int(parts[1])
+        chat_id = callback.message.chat.id
+
+        allowed, err = await _ensure_admin(ctx, bot, chat_id, callback.from_user.id)
+        if not allowed:
+            await callback.answer(err or "Только администратор может завершить поездку.", show_alert=True)
+            return
+
+        try:
+            closed = await ctx.repo.close_trip(trip_id)
+        except (NotFoundError, DomainValidationError) as exc:
+            await callback.answer(str(exc), show_alert=True)
+            return
+
+        snapshot, calc = await ctx.repo.calculate_trip_by_id(closed.id)
+        summary = "Поездка завершена и перенесена в архив.\n\n" + format_status_text(snapshot, calc)
+        await callback.message.edit_text(summary, parse_mode=ParseMode.HTML)
+        await callback.answer("Поездка завершена")
+
+    @router.callback_query(F.data.startswith("end_cancel:"))
+    async def cb_end_cancel(callback: CallbackQuery, bot: Bot) -> None:
+        if callback.message is None or callback.data is None:
+            return
+        initiator_id = int(callback.data.split(":")[1])
+        if callback.from_user.id != initiator_id:
+            allowed, _ = await _ensure_admin(
+                ctx, bot, callback.message.chat.id, callback.from_user.id
+            )
+            if not allowed:
+                await callback.answer("Отменить может инициатор или админ.", show_alert=True)
+                return
+        await callback.message.edit_text("Завершение поездки отменено.")
+        await callback.answer()
+
+    # ------------------------------------------------------------------
+    # /join <persons> (with inline start-time choice when expenses exist)
+    # ------------------------------------------------------------------
+
+    @router.message(Command("join"))
+    async def cmd_join(message: Message) -> None:
+        if not _is_group(message) or message.from_user is None:
+            await message.answer("Команда работает только в групповом чате.")
+            return
+
+        group = await ctx.repo.ensure_group(message.chat.id, message.chat.title or "")
+        active = await ctx.repo.get_active_trip(group.id)
+        if active is None:
+            await message.answer("Активных поездок нет.")
+            return
+
+        current_period = await ctx.repo.get_active_period_for_user(active.id, message.from_user.id)
+        if current_period is not None:
+            await message.answer(
+                f"Вы уже участвуете в поездке «{html.escape(active.name)}» "
+                f"с долей {format_persons(current_period.persons_x100)}.",
+                parse_mode=ParseMode.HTML,
+            )
+            return
+
+        parts = (message.text or "").split(maxsplit=1)
+        if len(parts) < 2 or not parts[1].strip():
+            await message.answer(
+                "Укажите долю участников, например: <code>/join 2</code> или <code>/join 2.5</code>.",
+                parse_mode=ParseMode.HTML,
+            )
+            return
+
+        try:
+            persons_x100 = parse_persons_x100(parts[1])
+        except ParseError as exc:
+            await message.answer(f"Ошибка: {exc}")
+            return
+
+        prior_periods = await ctx.repo.get_member_periods(active.id, message.from_user.id)
+        expense_count = await ctx.repo.count_active_expenses(active.id)
+
+        if not prior_periods and expense_count > 0:
+            await message.answer(
+                f"В поездке «{html.escape(active.name)}» уже есть траты ({expense_count}).\n"
+                f"С какого момента считать ваше участие (доля {format_persons(persons_x100)})?",
+                parse_mode=ParseMode.HTML,
+                reply_markup=join_timing_keyboard(active.id, message.from_user.id, persons_x100),
+            )
+            return
+
+        if prior_periods:
+            last_end = max(p.end_at or 0 for p in prior_periods)
+            start_at = max(int(time.time()), last_end)
+        else:
+            start_at = active.start_at
+
+        try:
+            member, _ = await ctx.repo.join_trip(
+                trip_id=active.id,
+                user_id=message.from_user.id,
+                display_name=_display_name_for_message(message),
+                persons_x100=persons_x100,
+                start_at=start_at,
+            )
+        except (ConflictError, DomainValidationError) as exc:
+            await message.answer(str(exc))
+            return
+
+        await message.answer(
+            f"{html.escape(member.display_name)} добавлен(а) в поездку "
+            f"«{html.escape(active.name)}» с долей {format_persons(persons_x100)}.",
+            parse_mode=ParseMode.HTML,
+        )
+
+    @router.callback_query(F.data.startswith(("join_start:", "join_now:")))
+    async def cb_join_timing(callback: CallbackQuery) -> None:
+        if callback.message is None or callback.data is None:
+            return
+        action, trip_id_s, target_user_s, persons_s = callback.data.split(":")
+        trip_id = int(trip_id_s)
+        target_user_id = int(target_user_s)
+        persons_x100 = int(persons_s)
+
+        if callback.from_user.id != target_user_id:
+            await callback.answer("Эта кнопка предназначена другому участнику.", show_alert=True)
+            return
+
+        trip = await ctx.repo.get_trip(trip_id)
+        if trip is None or trip.status != "active":
+            await callback.answer("Поездка уже неактивна.", show_alert=True)
+            return
+
+        start_at = trip.start_at if action == "join_start" else int(time.time())
+        display_name = (
+            callback.from_user.full_name
+            or callback.from_user.first_name
+            or f"User {callback.from_user.id}"
+        )
+        try:
+            member, _ = await ctx.repo.join_trip(
+                trip_id=trip_id,
+                user_id=target_user_id,
+                display_name=display_name,
+                persons_x100=persons_x100,
+                start_at=start_at,
+            )
+        except (ConflictError, DomainValidationError) as exc:
+            await callback.answer(str(exc), show_alert=True)
+            return
+
+        mode_text = "с начала поездки" if action == "join_start" else "с текущего момента"
+        await callback.message.edit_text(
+            f"{html.escape(member.display_name)} добавлен(а) в поездку «{html.escape(trip.name)}» "
+            f"с долей {format_persons(persons_x100)} ({mode_text}).",
+            parse_mode=ParseMode.HTML,
+        )
+        await callback.answer("Готово")
+
+    @router.callback_query(F.data.startswith("join_cancel:"))
+    async def cb_join_cancel(callback: CallbackQuery) -> None:
+        if callback.message is None or callback.data is None:
+            return
+        target_user_id = int(callback.data.split(":")[1])
+        if callback.from_user.id != target_user_id:
+            await callback.answer("Эта кнопка предназначена другому участнику.", show_alert=True)
+            return
+        await callback.message.edit_text("Присоединение отменено.")
+        await callback.answer()
+
+    # ------------------------------------------------------------------
+    # /leave (with inline confirmation)
+    # ------------------------------------------------------------------
+
+    @router.message(Command("leave"))
+    async def cmd_leave(message: Message) -> None:
+        if not _is_group(message) or message.from_user is None:
+            await message.answer("Команда работает только в групповом чате.")
+            return
+
+        group = await ctx.repo.ensure_group(message.chat.id, message.chat.title or "")
+        active = await ctx.repo.get_active_trip(group.id)
+        if active is None:
+            await message.answer("Активных поездок нет.")
+            return
+
+        current_period = await ctx.repo.get_active_period_for_user(active.id, message.from_user.id)
+        if current_period is None:
+            await message.answer(
+                f"Вы сейчас не участвуете в поездке «{html.escape(active.name)}».",
+                parse_mode=ParseMode.HTML,
+            )
+            return
+
+        await message.answer(
+            f"Точно выйти из поездки «{html.escape(active.name)}»?\n"
+            "Уже внесённые траты сохранятся, новые общие траты на вас начисляться не будут.",
+            parse_mode=ParseMode.HTML,
+            reply_markup=leave_trip_confirm_keyboard(active.id, message.from_user.id),
+        )
+
+    @router.callback_query(F.data.startswith("leave_ok:"))
+    async def cb_leave_ok(callback: CallbackQuery) -> None:
+        if callback.message is None or callback.data is None:
+            return
+        _, trip_id_s, target_user_s = callback.data.split(":")
+        trip_id = int(trip_id_s)
+        target_user_id = int(target_user_s)
+
+        if callback.from_user.id != target_user_id:
+            await callback.answer("Эта кнопка предназначена другому участнику.", show_alert=True)
+            return
+
+        try:
+            await ctx.repo.leave_trip(trip_id=trip_id, user_id=target_user_id)
+        except (NotFoundError, ConflictError, DomainValidationError) as exc:
+            await callback.answer(str(exc), show_alert=True)
+            return
+
+        await callback.message.edit_text("Вы вышли из активной поездки.")
+        await callback.answer("Готово")
+
+    @router.callback_query(F.data.startswith("leave_cancel:"))
+    async def cb_leave_cancel(callback: CallbackQuery) -> None:
+        if callback.message is None or callback.data is None:
+            return
+        target_user_id = int(callback.data.split(":")[1])
+        if callback.from_user.id != target_user_id:
+            await callback.answer("Эта кнопка предназначена другому участнику.", show_alert=True)
+            return
+        await callback.message.edit_text("Выход из поездки отменён.")
+        await callback.answer()
+
+    # ------------------------------------------------------------------
+    # /status, /balans, /app
+    # ------------------------------------------------------------------
+
+    @router.message(Command("status"))
+    async def cmd_status(message: Message) -> None:
+        if not _is_group(message):
+            await message.answer("Команда работает только в групповом чате.")
+            return
+
+        group = await ctx.repo.ensure_group(message.chat.id, message.chat.title or "")
+        active = await ctx.repo.get_active_trip(group.id)
+        if active is None:
+            await message.answer("Активных поездок нет.")
+            return
+
+        snapshot, calc = await ctx.repo.calculate_trip_by_id(active.id)
+        kb = mini_app_keyboard(
+            bot_username=ctx.bot_username,
+            short_name=ctx.settings.mini_app_short_name,
+            group_id=group.id,
+        )
+        await message.answer(
+            format_status_text(snapshot, calc),
+            parse_mode=ParseMode.HTML,
+            reply_markup=kb,
+        )
+
+    @router.message(Command("balans"))
+    async def cmd_balans(message: Message) -> None:
+        if not _is_group(message):
+            await message.answer("Команда работает только в групповом чате.")
+            return
+
+        group = await ctx.repo.ensure_group(message.chat.id, message.chat.title or "")
+        active = await ctx.repo.get_active_trip(group.id)
+        if active is None:
+            await message.answer("Активных поездок нет.")
+            return
+
+        snapshot, calc = await ctx.repo.calculate_trip_by_id(active.id)
+        if not snapshot.members:
+            await message.answer("В поездке пока нет участников.")
+            return
+
+        html_doc = render_balans_html(snapshot, calc)
+        file_obj = BufferedInputFile(
+            file=html_doc.encode("utf-8"),
+            filename="balans.html",
+        )
+        caption = (
+            f"Отчёт по поездке «{active.name}»\n"
+            f"Всего потрачено: {format_rubles(calc.total_kopecks)}"
+        )
+        await message.answer_document(document=file_obj, caption=caption)
+
+    @router.message(Command("app"))
+    async def cmd_app(message: Message) -> None:
+        if not _is_group(message):
+            await message.answer("Откройте /app внутри нужной Telegram-группы.")
+            return
+
+        group = await ctx.repo.ensure_group(message.chat.id, message.chat.title or "")
+        kb = mini_app_keyboard(
+            bot_username=ctx.bot_username,
+            short_name=ctx.settings.mini_app_short_name,
+            group_id=group.id,
+        )
+        if kb is None:
+            await message.answer("Mini App пока не настроен (проверьте MINI_APP_SHORT_NAME).")
+            return
+        await message.answer("Откройте Mini App для управления поездкой:", reply_markup=kb)
+
+    # ------------------------------------------------------------------
+    # /a and /а (text or photo caption) + edited message warning
+    # ------------------------------------------------------------------
+
+    @router.message(
+        lambda m: _match_add_command(m.text or m.caption, ctx.bot_username) is not None
+    )
+    async def cmd_add_expense(message: Message, bot: Bot) -> None:
+        if not _is_group(message) or message.from_user is None:
+            await message.answer("Добавление трат работает в групповом чате.")
+            return
+
+        raw_text = message.text or message.caption or ""
+        match = _match_add_command(raw_text, ctx.bot_username)
+        if match is None:
+            return
+
+        rest = (match.group(2) or "").strip()
+        parts = rest.split(maxsplit=1) if rest else []
+        if len(parts) < 2 or not parts[1].strip():
+            await message.reply(
+                "Укажите сумму и описание, например:\n"
+                "<code>/a 5664 продукты</code> или <code>/а 1200+350 шашлык</code>",
+                parse_mode=ParseMode.HTML,
+            )
+            return
+
+        amount_token, description = parts[0], parts[1].strip()
+        try:
+            amount_kopecks = parse_amount_kopecks(amount_token)
+        except ParseError as exc:
+            await message.reply(f"Ошибка в сумме: {exc}")
+            return
+
+        group = await ctx.repo.ensure_group(message.chat.id, message.chat.title or "")
+        active = await ctx.repo.get_active_trip(group.id)
+        if active is None:
+            await message.reply("Активных поездок нет.")
+            return
+
+        member = await ctx.repo.get_member_by_user_id(active.id, message.from_user.id)
+        if member is None:
+            await message.reply(
+                f"Вы не состоите в поездке «{html.escape(active.name)}». "
+                "Сначала выполните <code>/join &lt;доля&gt;</code>.",
+                parse_mode=ParseMode.HTML,
+            )
+            return
+
+        photo_file_id = message.photo[-1].file_id if message.photo else None
+        spent_at = int(time.time())
+
+        try:
+            await ctx.repo.create_expense(
+                trip_id=active.id,
+                payer_member_id=member.id,
+                created_by_user_id=message.from_user.id,
+                amount_kopecks=amount_kopecks,
+                description=description,
+                spent_at=spent_at,
+                split_mode=SplitMode.BY_FAMILY_AUTO,
+                source_message_id=message.message_id,
+                receipt_photo_file_id=photo_file_id,
+            )
+        except DomainValidationError as exc:
+            await message.reply(f"Не удалось сохранить трату: {exc}")
+            return
+
+        # Telegram reaction MUST NOT roll back the saved DB transaction.
+        try:
+            await bot.set_message_reaction(
+                chat_id=message.chat.id,
+                message_id=message.message_id,
+                reaction=[ReactionTypeEmoji(emoji="👍")],
+            )
+        except TelegramAPIError as exc:
+            logger.warning(
+                "Failed to set reaction on message_id=%s in chat_id=%s: %s",
+                message.message_id,
+                message.chat.id,
+                exc,
+            )
+
+    @router.edited_message(
+        lambda m: _match_add_command(m.text or m.caption, ctx.bot_username) is not None
+    )
+    async def on_edited_add_command(message: Message) -> None:
+        if not _is_group(message):
+            return
+
+        group = await ctx.repo.get_group_by_chat_id(message.chat.id)
+        expense_id: int | None = None
+        if group is not None:
+            active = await ctx.repo.get_active_trip(group.id)
+            if active is not None:
+                exp = await ctx.repo.get_expense_by_source_message(
+                    active.id, message.message_id
+                )
+                if exp is not None:
+                    expense_id = exp.id
+
+        kb = (
+            mini_app_keyboard(
+                bot_username=ctx.bot_username,
+                short_name=ctx.settings.mini_app_short_name,
+                group_id=group.id,
+                expense_id=expense_id,
+                text="Изменить в Mini App",
+            )
+            if group is not None
+            else None
+        )
+        await message.reply(
+            "Правки делайте в Mini App — отредактированные сообщения в чате не пересчитываются.",
+            reply_markup=kb,
+        )
+
+    return router

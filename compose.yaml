@@ -1,8 +1,54 @@
+# Docker Compose stack for balans_bot v2 on VPS (/home/docker/balans_v2)
+# Legacy /home/docker/balans_bot stays completely untouched.
+
 services:
-  balans_bot:
-    image: "python:3.13.2-slim"
-    container_name: balans_bot
+  caddy:
+    image: caddy:2-alpine
+    container_name: balans_caddy
+    restart: unless-stopped
+    mem_limit: 96m
+    ports:
+      - "80:80"
+      - "443:443"
     volumes:
-      - ./data:/home/balans_bot
-    restart: always
-    command: sh -c "pip install pytelegrambotapi && cd /home/balans_bot && python balans.py"
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./caddy_data:/data
+      - ./caddy_config:/config
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"
+    depends_on:
+      - balans-test
+
+  balans-test:
+    image: ${BALANS_IMAGE:-ghcr.io/artemk27/balans_bot:latest}
+    container_name: balans_test
+    restart: unless-stopped
+    mem_limit: 256m
+    env_file:
+      - .env.test
+    environment:
+      DB_PATH: /app/data/balans.db
+      BACKUP_DIR: /app/data/backups
+      MIGRATIONS_DIR: /app/migrations
+    volumes:
+      - ./data-test:/app/data
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import sys, urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=4).status == 200 else 1)",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"

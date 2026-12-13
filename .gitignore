@@ -14,13 +14,20 @@ config.py
 *.sqlite
 *.sqlite3
 *.sql
+!migrations/*.sql
 *.dump
 backups/
+runtime/
+data-test/
+data-prod/
+caddy_data/
+caddy_config/
 
 # Python
 __pycache__/
 *.py[cod]
 *$py.class
+*.egg-info/
 .venv/
 venv/
 env/

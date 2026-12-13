@@ -1,0 +1,37 @@
+# Shared Caddy reverse proxy for balans_bot v2
+# Handles automatic Let's Encrypt HTTPS and strict Cache-Control for Mini App assets.
+
+test.ak1976.duckdns.org {
+	encode zstd gzip
+
+	# Never cache index.html / SPA entry so Telegram WebView always gets fresh builds
+	@html {
+		path / /index.html
+	}
+	header @html Cache-Control "no-cache, no-store, must-revalidate"
+
+	# Immutable caching for Vite content-hashed static bundles
+	@assets {
+		path /assets/*
+	}
+	header @assets Cache-Control "public, max-age=31536000, immutable"
+
+	reverse_proxy balans-test:8000
+}
+
+# Stage 4 (Production): uncomment when deploying balans-prod
+# ak1976.duckdns.org {
+# 	encode zstd gzip
+#
+# 	@html {
+# 		path / /index.html
+# 	}
+# 	header @html Cache-Control "no-cache, no-store, must-revalidate"
+#
+# 	@assets {
+# 		path /assets/*
+# 	}
+# 	header @assets Cache-Control "public, max-age=31536000, immutable"
+#
+# 	reverse_proxy balans-prod:8000
+# }
