@@ -1,0 +1,8 @@
+services:
+  balans_bot:
+    image: "python:3.13.2-slim"
+    container_name: balans_bot
+    volumes:
+      - ./data:/home/balans_bot
+    restart: always
+    command: sh -c "pip install pytelegrambotapi && cd /home/balans_bot && python balans.py"
