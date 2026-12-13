@@ -1,7 +1,20 @@
-# Multi-stage Dockerfile for balans_bot v2 (Python 3.13 + FastAPI + aiogram 3)
-# Note: Mini App frontend build stage will be added here in Stage 3 without requiring Node.js on VPS.
+# Multi-stage Dockerfile for balans_bot v2
+# Stage 1: Build Preact + TypeScript + Vite Mini App (runs in GitHub Actions, never on VPS)
+# Stage 2: Build Python 3.13 virtualenv
+# Stage 3: Minimal Python 3.13-slim runtime (~80-95 MB RAM, 0 MB Node.js on VPS)
 
-FROM python:3.13-slim AS builder
+FROM node:22-alpine AS frontend-builder
+
+WORKDIR /frontend
+
+COPY frontend/package.json frontend/package-lock.json* ./
+RUN if [ -f package-lock.json ]; then npm ci; else npm install; fi
+
+COPY frontend ./
+RUN npm run build
+
+
+FROM python:3.13-slim AS backend-builder
 
 ENV PIP_NO_CACHE_DIR=1 \
     PYTHONDONTWRITEBYTECODE=1
@@ -26,14 +39,16 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     DB_PATH="/app/data/balans.db" \
     BACKUP_DIR="/app/data/backups" \
     MIGRATIONS_DIR="/app/migrations" \
+    FRONTEND_DIST_DIR="/app/frontend/dist" \
     HOST="0.0.0.0" \
     PORT="8000"
 
 WORKDIR /app
 
-COPY --from=builder /opt/venv /opt/venv
+COPY --from=backend-builder /opt/venv /opt/venv
 COPY backend ./backend
 COPY migrations ./migrations
+COPY --from=frontend-builder /frontend/dist ./frontend/dist
 
 RUN mkdir -p /app/data/backups
 

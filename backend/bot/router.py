@@ -112,7 +112,7 @@ def format_status_text(snapshot: TripSnapshot, calc: TripCalculation) -> str:
     lines = [
         f"<b>Поездка «{html.escape(trip.name)}»</b>",
         (
-            f"Всего потрачено: <b>{html.escape(format_rubles(calc.total_kopecks))}</b> "
+            f"Всего потрачено: <b>{html.escape(format_rubles(calc.total_kopecks, nbsp=True))}</b> "
             f"(трат: {len(snapshot.expenses)})"
         ),
     ]
@@ -132,7 +132,7 @@ def format_status_text(snapshot: TripSnapshot, calc: TripCalculation) -> str:
         )
         lines.append(
             f"• {html.escape(m.display_name)}{html.escape(share_tag)}: "
-            f"<b>{html.escape(format_rubles(bal.balance_kopecks, signed=True))}</b>"
+            f"<b>{html.escape(format_rubles(bal.balance_kopecks, signed=True, nbsp=True))}</b>"
         )
 
     lines.append("\n<b>Кто кому должен:</b>")
@@ -140,7 +140,7 @@ def format_status_text(snapshot: TripSnapshot, calc: TripCalculation) -> str:
         for tr in calc.transfers:
             src = html.escape(member_by_id[tr.from_member_id].display_name)
             dst = html.escape(member_by_id[tr.to_member_id].display_name)
-            amt = html.escape(format_rubles(tr.amount_kopecks))
+            amt = html.escape(format_rubles(tr.amount_kopecks, nbsp=True))
             lines.append(f"• {src} → {dst}: <b>{amt}</b>")
     else:
         lines.append("Все расчёты сведены в ноль.")

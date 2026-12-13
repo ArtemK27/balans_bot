@@ -1,0 +1,530 @@
+import { useState } from "preact/hooks";
+
+import { copyText, hapticImpact } from "../telegram";
+
+import type {
+  BootstrapResponse,
+  CreateTripRequest,
+  JoinTripRequest,
+  TripDetailResponse,
+} from "../types";
+
+import {
+  formatPersons,
+  formatRubles,
+  kopecksToInput,
+  parsePersonsX100,
+} from "../utils/money";
+
+interface OverviewScreenProps {
+  bootstrap: BootstrapResponse;
+  tripDetail: TripDetailResponse | null;
+  busy: boolean;
+  onOpenAddExpense: () => void;
+  onJoinTrip: (req: JoinTripRequest) => Promise<void>;
+  onCreateTrip: (req: CreateTripRequest) => Promise<void>;
+  onToast: (msg: string) => void;
+  onNavigateTab: (
+    tab: "overview" | "expenses" | "members" | "archive",
+  ) => void;
+}
+
+interface BalanceProps {
+  value: number;
+}
+
+function Balance({ value }: BalanceProps) {
+  const className =
+    value > 0
+      ? "amount-pos"
+      : value < 0
+        ? "amount-neg"
+        : "amount-zero";
+
+  return (
+    <span class={className}>
+      {formatRubles(value, { signed: true }).replace(/^-/, "−")}
+    </span>
+  );
+}
+
+export function OverviewScreen(props: OverviewScreenProps) {
+  const {
+    bootstrap,
+    tripDetail,
+    busy,
+    onToast,
+    onNavigateTab,
+  } = props;
+
+  const [name, setName] = useState("");
+  const [copyMembers, setCopyMembers] = useState(false);
+  const [persons, setPersons] = useState("1");
+
+  const [startMode, setStartMode] = useState<
+    "now" | "trip_start"
+  >("now");
+
+  async function copyAmount(value: number): Promise<void> {
+    const text = kopecksToInput(value);
+
+    try {
+      const copied = await copyText(text);
+
+      if (copied) {
+        hapticImpact("light");
+        onToast("Сумма скопирована");
+      } else {
+        onToast(`Не удалось скопировать. Сумма для перевода ${text}`);
+      }
+    } catch {
+      onToast(`Не удалось скопировать. Сумма для перевода ${text}`);
+    }
+  }
+
+  if (!tripDetail) {
+    const lastClosedTrip = bootstrap.trips
+      .filter((trip) => trip.status === "closed")
+      .sort(
+        (a, b) =>
+          (b.end_at ?? b.start_at) - (a.end_at ?? a.start_at) ||
+          b.id - a.id,
+      )[0];
+
+    return (
+      <main class="screen">
+        <header class="screen-header">
+          <div>
+            <h1 class="page-title">{bootstrap.group.title}</h1>
+            <p class="page-subtitle">Обзор поездок</p>
+          </div>
+        </header>
+
+        <section class="card stack">
+          <h2 class="card-title">Активных поездок нет</h2>
+
+          {bootstrap.viewer.is_admin ? (
+            <form
+              class="stack"
+              onSubmit={(event) => {
+                event.preventDefault();
+
+                if (busy || !name.trim()) {
+                  return;
+                }
+
+                void props.onCreateTrip({
+                  name: name.trim(),
+                  timezone: bootstrap.group.default_timezone,
+                  copy_from_trip_id:
+                    copyMembers && lastClosedTrip
+                      ? lastClosedTrip.id
+                      : null,
+                });
+              }}
+            >
+              <label class="field">
+                <span>Название поездки</span>
+
+                <input
+                  type="text"
+                  required
+                  value={name}
+                  disabled={busy}
+                  placeholder="Например, Байкал"
+                  autoComplete="off"
+                  onInput={(event) => {
+                    setName(event.currentTarget.value);
+                  }}
+                />
+              </label>
+
+              <p class="field-help">
+                Часовой пояс — {bootstrap.group.default_timezone}
+              </p>
+
+              {lastClosedTrip && (
+                <label class="choice-row">
+                  <input
+                    type="checkbox"
+                    checked={copyMembers}
+                    disabled={busy}
+                    onChange={(event) => {
+                      setCopyMembers(event.currentTarget.checked);
+                    }}
+                  />
+
+                  <span>
+                    Скопировать участников из поездки
+                    {" "}«{lastClosedTrip.name}»
+                  </span>
+                </label>
+              )}
+
+              <button
+                type="submit"
+                class="btn btn-primary btn-block"
+                disabled={busy || !name.trim()}
+              >
+                {busy ? "Создаём…" : "Создать поездку"}
+              </button>
+            </form>
+          ) : (
+            <p class="hint">
+              Попросите администратора группы создать поездку.
+            </p>
+          )}
+
+          {lastClosedTrip && (
+            <button
+              type="button"
+              class="btn btn-secondary btn-block"
+              disabled={busy}
+              onClick={() => onNavigateTab("archive")}
+            >
+              Открыть архив
+            </button>
+          )}
+        </section>
+      </main>
+    );
+  }
+
+  const {
+    members,
+    expenses,
+    transfers,
+    viewer_is_active: active,
+  } = tripDetail;
+
+  const me = members.find(
+    (member) => member.id === tripDetail.viewer_member_id,
+  );
+
+  const hasExpenses = expenses.length > 0;
+  const parsedPersons = parsePersonsX100(persons);
+
+  return (
+    <main class="screen">
+      <section class="hero-card">
+        <div class="hero-header wrap">
+          <h1 class="hero-title">{tripDetail.trip.name}</h1>
+
+          <span
+            class={
+              active
+                ? "badge badge-success"
+                : "badge badge-muted"
+            }
+          >
+            {active
+              ? "Участвую"
+              : me
+                ? "Участие завершено"
+                : "Не участвую"}
+          </span>
+        </div>
+
+        <div>
+          <div class="hero-label">Общий бюджет</div>
+
+          <div class="total-amount">
+            {formatRubles(tripDetail.total_kopecks)}
+          </div>
+        </div>
+
+        {me && (
+          <div class="hero-stats stats-grid">
+            <div class="stat">
+              <span class="stat-label">Мой баланс</span>
+
+              <div class="stat-value">
+                <Balance value={me.balance_kopecks} />
+              </div>
+
+              <span class="text-small hint">
+                {me.balance_kopecks > 0
+                  ? "Вам должны"
+                  : me.balance_kopecks < 0
+                    ? "Вы должны"
+                    : "Всё рассчитано"}
+              </span>
+            </div>
+
+            <div class="stat">
+              <span class="stat-label">Мои расходы</span>
+
+              <span class="stat-value">
+                {formatRubles(me.share_kopecks)}
+              </span>
+
+              <span class="text-small hint">
+                Оплачено {formatRubles(me.paid_kopecks)}
+              </span>
+            </div>
+          </div>
+        )}
+
+        {members.length > 0 && (
+          <button
+            type="button"
+            class="btn btn-primary btn-block"
+            disabled={busy}
+            onClick={props.onOpenAddExpense}
+          >
+            + Добавить трату
+          </button>
+        )}
+      </section>
+
+      {!active && (
+        <form
+          class="card stack"
+          onSubmit={(event) => {
+            event.preventDefault();
+
+            if (!parsedPersons.ok || busy) {
+              return;
+            }
+
+            void props.onJoinTrip({
+              persons_x100: parsedPersons.value,
+              start_mode:
+                hasExpenses || me ? startMode : "trip_start",
+            });
+          }}
+        >
+          <h2 class="card-title">
+            Присоединиться к поездке
+          </h2>
+
+          <label class="field">
+            <span>Доля семьи</span>
+
+            <input
+              type="text"
+              inputMode="decimal"
+              required
+              disabled={busy}
+              value={persons}
+              placeholder="1"
+              autoComplete="off"
+              aria-invalid={!parsedPersons.ok}
+              aria-describedby="persons-help"
+              onInput={(event) => {
+                setPersons(event.currentTarget.value);
+              }}
+            />
+
+            {parsedPersons.ok ? (
+              <span class="field-help" id="persons-help">
+                Например, 1 для одного человека или 2,5 для семьи.
+              </span>
+            ) : (
+              <span
+                class="field-error"
+                id="persons-help"
+                role="alert"
+              >
+                {parsedPersons.error}
+              </span>
+            )}
+          </label>
+
+          {hasExpenses && (
+            <fieldset disabled={busy}>
+              <legend>Когда начать участие?</legend>
+
+              <label class="choice-row">
+                <input
+                  type="radio"
+                  name="participation-start"
+                  value="trip_start"
+                  checked={startMode === "trip_start"}
+                  onChange={() => setStartMode("trip_start")}
+                />
+
+                <span>С начала поездки</span>
+              </label>
+
+              <label class="choice-row">
+                <input
+                  type="radio"
+                  name="participation-start"
+                  value="now"
+                  checked={startMode === "now"}
+                  onChange={() => setStartMode("now")}
+                />
+
+                <span>С текущего момента</span>
+              </label>
+
+              <p class="field-help">
+                {startMode === "trip_start"
+                  ? "Прошлые траты с автоматическим распределением пересчитаются."
+                  : "Прошлые траты с автоматическим распределением останутся без изменений."}
+              </p>
+            </fieldset>
+          )}
+
+          <button
+            type="submit"
+            class="btn btn-primary btn-block"
+            disabled={busy || !parsedPersons.ok}
+          >
+            {busy ? "Подключаем…" : "Присоединиться"}
+          </button>
+        </form>
+      )}
+
+      <section class="section">
+        <div class="section-heading">
+          <h2 class="section-title">Кто кому должен</h2>
+
+          {transfers.length > 0 && (
+            <span class="badge badge-muted">
+              {transfers.length}
+            </span>
+          )}
+        </div>
+
+        {transfers.length > 0 ? (
+          <>
+            <div class="list">
+              {transfers.map((transfer) => (
+                <button
+                  type="button"
+                  key={`${transfer.from_member_id}-${transfer.to_member_id}`}
+                  class="row transfer-row"
+                  aria-label={
+                    `${transfer.from_name} переводит ` +
+                    `${transfer.to_name} ` +
+                    `${formatRubles(transfer.amount_kopecks)}. ` +
+                    "Копировать сумму"
+                  }
+                  onClick={() => {
+                    void copyAmount(transfer.amount_kopecks);
+                  }}
+                >
+                  <span class="transfer-names">
+                    <span>{transfer.from_name}</span>
+
+                    <span
+                      class="transfer-arrow"
+                      aria-hidden="true"
+                    >
+                      →
+                    </span>
+
+                    <span>{transfer.to_name}</span>
+                  </span>
+
+                  <span class="row-right">
+                    <span class="transfer-amount">
+                      {formatRubles(transfer.amount_kopecks)}
+                    </span>
+
+                    <span class="text-small text-accent">
+                      Копировать
+                    </span>
+                  </span>
+                </button>
+              ))}
+            </div>
+
+            <p class="hint text-small">
+              Нажмите на перевод, чтобы скопировать точную сумму
+              для банковского приложения.
+            </p>
+          </>
+        ) : (
+          <div class="card">
+            <p class="hint">
+              {hasExpenses
+                ? "Все рассчитались. Переводы не нужны."
+                : "Пока нет трат."}
+            </p>
+          </div>
+        )}
+      </section>
+
+      <section class="section">
+        <div class="section-heading wrap">
+          <h2 class="section-title">Балансы семей</h2>
+
+          <button
+            type="button"
+            class="btn btn-link"
+            disabled={busy}
+            onClick={() => onNavigateTab("members")}
+          >
+            Участники
+          </button>
+        </div>
+
+        {members.length > 0 ? (
+          <div class="list">
+            {members.map((member) => (
+              <div class="row wrap" key={member.id}>
+                <div
+                  class="row-main"
+                  style={{ flexBasis: "160px" }}
+                >
+                  <div class="row-title">
+                    {member.display_name}
+                    {member.id === me?.id && " · вы"}
+                  </div>
+
+                  <div class="row-meta">
+                    {member.current_persons_x100 === null
+                      ? "Сейчас не участвует"
+                      : `Доля семьи ${formatPersons(
+                          member.current_persons_x100,
+                        )}`}
+                  </div>
+
+                  <div class="row-meta">
+                    Оплачено {formatRubles(member.paid_kopecks)}
+                  </div>
+
+                  <div class="row-meta">
+                    Доля расходов {formatRubles(member.share_kopecks)}
+                  </div>
+                </div>
+
+                <div class="row-right">
+                  <Balance value={member.balance_kopecks} />
+
+                  <span class="row-meta">
+                    {member.balance_kopecks > 0
+                      ? "К получению"
+                      : member.balance_kopecks < 0
+                        ? "К оплате"
+                        : "Рассчитано"}
+                  </span>
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div class="card">
+            <p class="hint">
+              Пока никто не присоединился.
+            </p>
+          </div>
+        )}
+      </section>
+
+      {hasExpenses && (
+        <button
+          type="button"
+          class="btn btn-secondary btn-block"
+          disabled={busy}
+          onClick={() => onNavigateTab("expenses")}
+        >
+          Все траты · {expenses.length}
+        </button>
+      )}
+    </main>
+  );
+}

@@ -329,6 +329,12 @@ class TripRepository:
             assert row is not None
             return _row_to_group(row)
 
+    async def get_group_by_id(self, group_id: int) -> Group | None:
+        async with self.db.read_transaction() as conn:
+            cur = await conn.execute("SELECT * FROM groups WHERE id = ?", (group_id,))
+            row = await cur.fetchone()
+            return _row_to_group(row) if row is not None else None
+
     async def get_group_by_chat_id(self, telegram_chat_id: int) -> Group | None:
         async with self.db.read_transaction() as conn:
             cur = await conn.execute(
@@ -522,6 +528,40 @@ class TripRepository:
                 (group_id,),
             )
             return [_row_to_trip(r) for r in await cur.fetchall()]
+
+    async def update_trip(
+        self,
+        trip_id: int,
+        *,
+        name: str | None = None,
+        timezone: str | None = None,
+    ) -> Trip:
+        async with self.db.write_transaction() as conn:
+            trip = await _require_active_trip(conn, trip_id)
+            new_name = trip.name
+            new_tz = trip.timezone
+
+            if name is not None:
+                cleaned = name.strip()
+                if not cleaned:
+                    raise DomainValidationError("Название поездки не может быть пустым")
+                if len(cleaned) > 120:
+                    raise DomainValidationError(
+                        "Название поездки слишком длинное (макс. 120 символов)"
+                    )
+                new_name = cleaned
+
+            if timezone is not None:
+                new_tz = _validate_timezone(timezone)
+
+            await conn.execute(
+                "UPDATE trips SET name = ?, timezone = ? WHERE id = ?",
+                (new_name, new_tz, trip_id),
+            )
+            cur = await conn.execute("SELECT * FROM trips WHERE id = ?", (trip_id,))
+            row = await cur.fetchone()
+            assert row is not None
+            return _row_to_trip(row)
 
     async def close_trip(self, trip_id: int, *, end_at: int | None = None) -> Trip:
         async with self.db.write_transaction() as conn:
@@ -1124,6 +1164,17 @@ class TripRepository:
                 (now, deleted_by_user_id, now, expense_id),
             )
             return await _fetch_expense_row(conn, expense_id)
+
+    async def get_expense(self, trip_id: int, expense_id: int) -> ExpenseRow | None:
+        async with self.db.read_transaction() as conn:
+            cur = await conn.execute(
+                "SELECT id FROM expenses WHERE id = ? AND trip_id = ? AND deleted_at IS NULL",
+                (expense_id, trip_id),
+            )
+            row = await cur.fetchone()
+            if row is None:
+                return None
+            return await _fetch_expense_row(conn, row["id"])
 
     async def get_expense_by_source_message(
         self, trip_id: int, source_message_id: int

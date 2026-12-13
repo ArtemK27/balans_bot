@@ -1,0 +1,754 @@
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "preact/hooks";
+
+import { ApiError, fetchReceiptBlobUrl } from "../api";
+
+import type {
+  ExpenseDTO,
+  SplitMode,
+  TripDetailResponse,
+} from "../types";
+
+import {
+  formatPersons,
+  formatRubles,
+  formatTimestamp,
+} from "../utils/money";
+
+interface ExpensesScreenProps {
+  groupId: number;
+  tripDetail: TripDetailResponse;
+  initialExpenseId: number | null;
+  onConsumeInitialExpense: () => void;
+  onAddExpense: () => void;
+  onEditExpense: (expense: ExpenseDTO) => void;
+  onDeleteExpense: (expense: ExpenseDTO) => Promise<void>;
+  onToast: (msg: string) => void;
+}
+
+interface ReceiptProps {
+  groupId: number;
+  expense: ExpenseDTO;
+  onClose: () => void;
+}
+
+const splitModeLabels: Record<SplitMode, string> = {
+  by_family_auto: "По семьям",
+  selected: "Выбранные семьи",
+  custom_weights: "Свои доли",
+  exact_amounts: "Точные суммы",
+};
+
+function ReceiptModal({
+  groupId,
+  expense,
+  onClose,
+}: ReceiptProps) {
+  const dialog = useRef<HTMLDialogElement>(null);
+
+  const [url, setUrl] = useState("");
+  const [error, setError] = useState("");
+  const [attempt, setAttempt] = useState(0);
+  const [zoomed, setZoomed] = useState(false);
+
+  useLayoutEffect(() => {
+    const node = dialog.current;
+
+    if (!node) {
+      return;
+    }
+
+    const previous = document.activeElement;
+
+    document.body.classList.add("modal-open");
+
+    if (node.showModal) {
+      node.showModal();
+    } else {
+      node.setAttribute("open", "");
+    }
+
+    return () => {
+      node.close?.();
+
+      document.body.classList.remove("modal-open");
+
+      if (
+        previous instanceof HTMLElement &&
+        previous.isConnected
+      ) {
+        previous.focus({ preventScroll: true });
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+
+    let resource: string | undefined;
+
+    setError("");
+    setUrl("");
+    setZoomed(false);
+
+    void fetchReceiptBlobUrl(
+      groupId,
+      expense.trip_id,
+      expense.id,
+      signal,
+    )
+      .then((blobUrl) => {
+        // Ответ может прийти уже после закрытия окна.
+        if (signal.aborted) {
+          URL.revokeObjectURL(blobUrl);
+          return;
+        }
+
+        resource = blobUrl;
+        setUrl(blobUrl);
+      })
+      .catch((cause: unknown) => {
+        if (signal.aborted) {
+          return;
+        }
+
+        setError(
+          cause instanceof ApiError
+            ? cause.detail
+            : "Не удалось загрузить чек.",
+        );
+      });
+
+    return () => {
+      controller.abort();
+
+      if (resource) {
+        URL.revokeObjectURL(resource);
+      }
+    };
+  }, [groupId, expense.trip_id, expense.id, attempt]);
+
+  return (
+    <dialog
+      ref={dialog}
+      class="modal-backdrop"
+      aria-labelledby="receipt-heading"
+      aria-modal="true"
+      style={{
+        margin: 0,
+        border: 0,
+        width: "100%",
+        height: "100%",
+        maxWidth: "100%",
+        maxHeight: "100%",
+        color: "var(--text)",
+      }}
+      onCancel={(event) => {
+        event.preventDefault();
+        onClose();
+      }}
+      onClick={(event) => {
+        if (event.target === event.currentTarget) {
+          onClose();
+        }
+      }}
+    >
+      <div class="modal-sheet">
+        <header class="modal-header">
+          <h2 class="modal-title" id="receipt-heading">
+            Фото чека
+          </h2>
+
+          <button
+            type="button"
+            class="btn btn-ghost"
+            onClick={onClose}
+          >
+            Закрыть
+          </button>
+        </header>
+
+        {error ? (
+          <div class="stack" role="alert">
+            <p>{error}</p>
+
+            <button
+              type="button"
+              class="btn btn-secondary btn-block"
+              onClick={() => {
+                setAttempt((value) => value + 1);
+              }}
+            >
+              Повторить
+            </button>
+          </div>
+        ) : url ? (
+          <>
+            <div
+              class={
+                zoomed
+                  ? "receipt-viewer zoomed"
+                  : "receipt-viewer"
+              }
+            >
+              <img
+                class="receipt-photo"
+                src={url}
+                alt={`Чек за ${expense.description || "трату"}`}
+                onError={() => {
+                  setError("Не удалось открыть изображение.");
+                }}
+              />
+            </div>
+
+            <button
+              type="button"
+              class="btn btn-secondary btn-block"
+              aria-pressed={zoomed}
+              onClick={() => setZoomed((value) => !value)}
+            >
+              {zoomed ? "Уместить на экране" : "Увеличить фото"}
+            </button>
+          </>
+        ) : (
+          <div class="loading-state" role="status">
+            <span class="spinner" aria-hidden="true" />
+            <p>Загружаем чек…</p>
+          </div>
+        )}
+      </div>
+    </dialog>
+  );
+}
+
+export function ExpensesScreen(props: ExpensesScreenProps) {
+  const {
+    groupId,
+    tripDetail,
+    initialExpenseId,
+    onConsumeInitialExpense,
+    onToast,
+  } = props;
+
+  const { expenses, members, trip } = tripDetail;
+
+  const [query, setQuery] = useState("");
+  const [payer, setPayer] = useState<number | null>(null);
+
+  const [expanded, setExpanded] = useState<number | null>(
+    initialExpenseId,
+  );
+
+  const [confirm, setConfirm] = useState<ExpenseDTO | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [receipt, setReceipt] = useState<ExpenseDTO | null>(null);
+
+  const pending = useRef(false);
+  const target = useRef<HTMLButtonElement>(null);
+
+  const people = useMemo(
+    () => new Map(members.map((member) => [member.id, member])),
+    [members],
+  );
+
+  const filtered = useMemo(() => {
+    const text = query.trim().toLowerCase();
+
+    return expenses
+      .filter(
+        (expense) =>
+          (payer === null || expense.payer_member_id === payer) &&
+          expense.description.toLowerCase().includes(text),
+      )
+      .sort(
+        (a, b) =>
+          b.spent_at - a.spent_at ||
+          b.id - a.id,
+      );
+  }, [expenses, payer, query]);
+
+  useLayoutEffect(() => {
+    if (initialExpenseId === null) {
+      return;
+    }
+
+    const exists = expenses.some(
+      (expense) => expense.id === initialExpenseId,
+    );
+
+    if (!exists) {
+      onToast("Трата не найдена в активной поездке.");
+      onConsumeInitialExpense();
+      return;
+    }
+
+    if (
+      expanded !== initialExpenseId ||
+      query ||
+      payer !== null
+    ) {
+      setQuery("");
+      setPayer(null);
+      setExpanded(initialExpenseId);
+      setConfirm(null);
+      return;
+    }
+
+    target.current?.scrollIntoView({
+      block: "start",
+      behavior: "auto",
+    });
+
+    onConsumeInitialExpense();
+  }, [
+    initialExpenseId,
+    expenses,
+    expanded,
+    query,
+    payer,
+    onConsumeInitialExpense,
+    onToast,
+  ]);
+
+  function toggle(id: number | null): void {
+    setExpanded(id);
+    setConfirm(null);
+  }
+
+  function selectPayer(id: number | null): void {
+    setPayer(id);
+    toggle(null);
+  }
+
+  function resetFilters(): void {
+    setQuery("");
+    setPayer(null);
+    toggle(null);
+  }
+
+  async function remove(expense: ExpenseDTO): Promise<void> {
+    if (
+      pending.current ||
+      confirm !== expense ||
+      !expense.can_edit
+    ) {
+      return;
+    }
+
+    pending.current = true;
+    setDeleting(true);
+
+    try {
+      await props.onDeleteExpense(expense);
+    } catch (cause: unknown) {
+      onToast(
+        cause instanceof ApiError
+          ? cause.detail
+          : "Не удалось удалить трату.",
+      );
+    } finally {
+      pending.current = false;
+      setConfirm(null);
+      setDeleting(false);
+    }
+  }
+
+  return (
+    <main class="screen">
+      <header class="screen-header">
+        <div>
+          <h1 class="page-title">Траты</h1>
+          <p class="page-subtitle">{trip.name}</p>
+        </div>
+
+        <button
+          type="button"
+          class="btn btn-primary"
+          disabled={deleting || members.length === 0}
+          onClick={props.onAddExpense}
+        >
+          + Добавить
+        </button>
+      </header>
+
+      <div class="stack-sm">
+        <input
+          type="search"
+          style={{ fontSize: "16px" }}
+          placeholder="Поиск по описанию"
+          aria-label="Поиск по описанию"
+          autoComplete="off"
+          value={query}
+          onInput={(event) => {
+            setQuery(event.currentTarget.value);
+            toggle(null);
+          }}
+        />
+
+        <div
+          class="chips-scroll"
+          role="group"
+          aria-label="Плательщик"
+        >
+          <button
+            type="button"
+            class="chip"
+            aria-pressed={payer === null}
+            onClick={() => selectPayer(null)}
+          >
+            Все
+          </button>
+
+          {members.map((member) => (
+            <button
+              type="button"
+              class="chip"
+              key={member.id}
+              aria-pressed={payer === member.id}
+              onClick={() => selectPayer(member.id)}
+            >
+              {member.display_name}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {(query.trim() || payer !== null) && (
+        <div class="section-heading">
+          <span class="hint text-small" role="status">
+            Найдено {filtered.length} из {expenses.length}
+          </span>
+
+          <button
+            type="button"
+            class="btn btn-link"
+            onClick={resetFilters}
+          >
+            Сбросить
+          </button>
+        </div>
+      )}
+
+      {filtered.length === 0 && (
+        <section class="card stack text-center">
+          <h2 class="card-title">
+            {expenses.length
+              ? "Ничего не найдено"
+              : "Пока нет трат"}
+          </h2>
+
+          <p class="hint" role="status">
+            {expenses.length
+              ? "Измените запрос или выберите другого плательщика."
+              : members.length
+                ? "Добавьте первую трату для расчёта балансов."
+                : "Сначала добавьте участников поездки."}
+          </p>
+
+          {expenses.length > 0 && (
+            <button
+              type="button"
+              class="btn btn-secondary btn-block"
+              onClick={resetFilters}
+            >
+              Показать все траты
+            </button>
+          )}
+        </section>
+      )}
+
+      {filtered.map((expense) => {
+        const open = expanded === expense.id;
+        const member = people.get(expense.payer_member_id);
+
+        const createdForAnother =
+          member !== undefined &&
+          member.user_id !== expense.created_by_user_id;
+
+        const detailsId = `expense-details-${expense.id}`;
+
+        return (
+          <article
+            class="card stack-sm"
+            key={expense.id}
+          >
+            <button
+              type="button"
+              class="row"
+              ref={
+                initialExpenseId === expense.id
+                  ? target
+                  : undefined
+              }
+              aria-expanded={open}
+              aria-controls={open ? detailsId : undefined}
+              style={{
+                scrollMarginTop: "calc(var(--safe-top) + 16px)",
+              }}
+              onClick={() => toggle(open ? null : expense.id)}
+            >
+              <span class="row-main stack-sm">
+                <span class="section-heading wrap">
+                  <span class="expense-description">
+                    {expense.description || "Без описания"}
+                  </span>
+
+                  <span class="amount">
+                    {formatRubles(expense.amount_kopecks)}
+                  </span>
+                </span>
+
+                <span class="row-meta">
+                  {expense.payer_name}
+                  {" · "}
+                  <span class="expense-date">
+                    {formatTimestamp(
+                      expense.spent_at,
+                      trip.timezone,
+                    )}
+                  </span>
+                </span>
+
+                <span class="inline wrap">
+                  <span class="badge badge-info">
+                    {splitModeLabels[expense.split_mode]}
+                  </span>
+
+                  {expense.has_receipt_photo && (
+                    <span class="badge badge-muted">
+                      <svg
+                        width="14"
+                        height="14"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="2"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                        aria-hidden="true"
+                      >
+                        <path d="M3 6h4l2-3h6l2 3h4v14H3Z" />
+                        <circle cx="12" cy="13" r="4" />
+                      </svg>
+
+                      Фото чека
+                    </span>
+                  )}
+
+                  {createdForAnother && (
+                    <span
+                      class="badge badge-warn"
+                      style={{
+                        whiteSpace: "normal",
+                        overflowWrap: "anywhere",
+                      }}
+                    >
+                      Внёс {expense.creator_name}
+                      {" за "}
+                      {expense.payer_name}
+                    </span>
+                  )}
+                </span>
+              </span>
+
+              <span class="row-chevron" aria-hidden="true">
+                <svg
+                  width="20"
+                  height="20"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                >
+                  <path
+                    d={
+                      open
+                        ? "M6 15l6-6 6 6"
+                        : "M6 9l6 6 6-6"
+                    }
+                  />
+                </svg>
+              </span>
+            </button>
+
+            {open && (
+              <div class="stack" id={detailsId}>
+                <div class="stack-sm">
+                  <h3 class="card-title">
+                    Распределение по семьям
+                  </h3>
+
+                  <div style={{ overflowX: "auto" }}>
+                    <table
+                      class="w-full text-small"
+                      style={{
+                        borderSpacing: "4px 8px",
+                        textAlign: "left",
+                      }}
+                    >
+                      <caption class="sr-only">
+                        Распределение траты
+                        {" "}
+                        {expense.description}
+                      </caption>
+
+                      <thead>
+                        <tr class="hint">
+                          <th scope="col">Семья</th>
+
+                          <th scope="col" class="text-right">
+                            Вес
+                          </th>
+
+                          <th scope="col" class="text-right">
+                            Сумма
+                          </th>
+                        </tr>
+                      </thead>
+
+                      <tbody>
+                        {Object.entries(expense.allocations).map(
+                          ([key, amount]) => {
+                            const memberId = Number(key);
+                            const recipient = people.get(memberId);
+
+                            const weight =
+                              expense.weights_x100[memberId];
+
+                            return (
+                              <tr key={memberId}>
+                                <th
+                                  scope="row"
+                                  style={{
+                                    fontWeight: 500,
+                                    overflowWrap: "anywhere",
+                                  }}
+                                >
+                                  {recipient?.display_name ??
+                                    `Семья №${memberId}`}
+                                </th>
+
+                                <td class="text-right">
+                                  {weight == null
+                                    ? "—"
+                                    : formatPersons(weight)}
+                                </td>
+
+                                <td class="text-right amount">
+                                  {formatRubles(amount)}
+                                </td>
+                              </tr>
+                            );
+                          },
+                        )}
+                      </tbody>
+
+                      <tfoot>
+                        <tr>
+                          <th scope="row" colSpan={2}>
+                            Итого
+                          </th>
+
+                          <td class="text-right amount">
+                            {formatRubles(expense.amount_kopecks)}
+                          </td>
+                        </tr>
+                      </tfoot>
+                    </table>
+                  </div>
+
+                  <p class="hint text-small">
+                    Время поездки · {trip.timezone}
+                  </p>
+                </div>
+
+                {expense.has_receipt_photo && (
+                  <button
+                    type="button"
+                    class="btn btn-secondary btn-block"
+                    disabled={deleting}
+                    onClick={() => setReceipt(expense)}
+                  >
+                    Посмотреть фото чека
+                  </button>
+                )}
+
+                {expense.can_edit &&
+                  (confirm === expense ? (
+                    <div class="alert alert-warn stack-sm">
+                      <p>
+                        Удалить трату на
+                        {" "}
+                        {formatRubles(expense.amount_kopecks)}?
+                      </p>
+
+                      <div class="button-row">
+                        <button
+                          type="button"
+                          class="btn btn-secondary"
+                          disabled={deleting}
+                          onClick={() => setConfirm(null)}
+                        >
+                          Отмена
+                        </button>
+
+                        <button
+                          type="button"
+                          class="btn btn-danger"
+                          disabled={deleting}
+                          onClick={() => {
+                            void remove(expense);
+                          }}
+                        >
+                          {deleting ? "Удаляем…" : "Да, удалить"}
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div class="button-row">
+                      <button
+                        type="button"
+                        class="btn btn-secondary"
+                        disabled={deleting}
+                        onClick={() => {
+                          props.onEditExpense(expense);
+                        }}
+                      >
+                        Изменить
+                      </button>
+
+                      <button
+                        type="button"
+                        class="btn btn-danger-light"
+                        disabled={deleting}
+                        onClick={() => setConfirm(expense)}
+                      >
+                        Удалить
+                      </button>
+                    </div>
+                  ))}
+              </div>
+            )}
+          </article>
+        );
+      })}
+
+      {receipt && (
+        <ReceiptModal
+          key={receipt.id}
+          groupId={groupId}
+          expense={receipt}
+          onClose={() => setReceipt(null)}
+        />
+      )}
+    </main>
+  );
+}

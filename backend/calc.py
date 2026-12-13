@@ -477,6 +477,7 @@ def format_rubles(
     *,
     signed: bool = False,
     with_currency: bool = True,
+    nbsp: bool = False,
 ) -> str:
     """Format integer kopecks as rubles; hide ',00' when exact whole rubles.
 
@@ -496,16 +497,17 @@ def format_rubles(
         sign = ""
         abs_kop = kopecks
 
+    sep = "\u00a0" if nbsp else " "
     rub = abs_kop // 100
     kop = abs_kop % 100
-    rub_str = f"{rub:,}".replace(",", " ")
+    rub_str = f"{rub:,}".replace(",", sep)
 
     if kop == 0:
         num_str = f"{sign}{rub_str}"
     else:
         num_str = f"{sign}{rub_str},{kop:02d}"
 
-    return f"{num_str} ₽" if with_currency else num_str
+    return f"{num_str}{sep}₽" if with_currency else num_str
 
 
 def format_persons(persons_x100: int) -> str:
