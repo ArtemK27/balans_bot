@@ -707,36 +707,51 @@ function MembersContent(props: MembersScreenProps) {
         </div>
       </header>
 
-      <div class="card stack">
-        <div class="card-header">
-          <h2 class="card-title">
-            {viewer?.display_name ?? bootstrap.viewer.display_name}
-          </h2>
-          <span class="badge badge-accent">Вы</span>
-        </div>
-
+      <div class="card stack-sm">
         {detail.viewer_is_active ? (
           <>
-            <p>
-              Ваша доля —{" "}
-              <strong>
-                {viewer?.current_persons_x100 != null
-                  ? formatPersons(viewer.current_persons_x100)
-                  : "активна"}
-              </strong>
-            </p>
+            <div class="section-heading">
+              <div>
+                <h2 class="card-title">
+                  {viewer?.display_name ?? bootstrap.viewer.display_name}
+                </h2>
+                <p class="card-subtitle">
+                  Вы участвуете · доля{" "}
+                  <strong>
+                    {viewer?.current_persons_x100 != null
+                      ? formatPersons(viewer.current_persons_x100)
+                      : "активна"}
+                  </strong>
+                </p>
+              </div>
 
-            {confirmation === "leave" ? (
+              {confirmation !== "leave" && (
+                <button
+                  type="button"
+                  class="btn btn-danger-light btn-sm"
+                  disabled={busy !== null || editor !== null}
+                  onClick={() => {
+                    clearError("leave");
+                    setConfirmation("leave");
+                    hapticImpact("medium");
+                  }}
+                >
+                  {busy === "leave" ? "Выход…" : "Выйти"}
+                </button>
+              )}
+            </div>
+
+            {confirmation === "leave" && (
               <div class="alert-warn stack-sm">
                 <strong>Выйти из поездки?</strong>
                 <p>
-                  С этого момента новые общие траты не будут распределяться
-                  на вашу семью. История расчётов сохранится.
+                  Новые общие траты не будут начисляться на вашу семью. История
+                  расчётов сохранится.
                 </p>
                 <div class="button-row">
                   <button
                     type="button"
-                    class="btn btn-secondary"
+                    class="btn btn-secondary btn-sm"
                     disabled={busy !== null}
                     onClick={() => setConfirmation(null)}
                   >
@@ -744,7 +759,7 @@ function MembersContent(props: MembersScreenProps) {
                   </button>
                   <button
                     type="button"
-                    class="btn btn-danger"
+                    class="btn btn-danger btn-sm"
                     disabled={busy !== null}
                     onClick={() =>
                       void run(
@@ -758,19 +773,6 @@ function MembersContent(props: MembersScreenProps) {
                   </button>
                 </div>
               </div>
-            ) : (
-              <button
-                type="button"
-                class="btn btn-danger-light"
-                disabled={busy !== null || editor !== null}
-                onClick={() => {
-                  clearError("leave");
-                  setConfirmation("leave");
-                  hapticImpact("medium");
-                }}
-              >
-                {busy === "leave" ? "Выход…" : "Выйти из поездки"}
-              </button>
             )}
 
             {renderError("leave")}
@@ -886,73 +888,68 @@ function MembersContent(props: MembersScreenProps) {
 
           return (
             <article key={member.id} class="card stack-sm">
-              <div class="card-header">
+              <div class="section-heading">
                 <div class="grow">
-                  <h3 class="card-title">
-                    {member.display_name}
-                    {member.id === detail.viewer_member_id ? " · вы" : ""}
-                  </h3>
-                  <p class="card-subtitle">
-                    {member.is_active && member.current_persons_x100 !== null
-                      ? `Доля — ${formatPersons(member.current_persons_x100)}`
-                      : member.is_active
-                        ? "Участвует"
-                        : "Вышел"}
-                  </p>
+                  <div class="row-title">
+                    <span>{member.display_name}</span>
+                    {member.id === detail.viewer_member_id && (
+                      <span class="badge badge-info badge-xs">вы</span>
+                    )}
+                    <span
+                      class={`badge badge-xs ${member.is_active ? "badge-active" : "badge-muted"}`}
+                    >
+                      {member.is_active && member.current_persons_x100 !== null
+                        ? `×${formatPersons(member.current_persons_x100)}`
+                        : member.is_active
+                          ? "участвует"
+                          : "вышел"}
+                    </span>
+                  </div>
                 </div>
 
-                <span
-                  class={`badge ${member.is_active ? "badge-active" : "badge-muted"}`}
-                >
-                  {member.is_active ? "Участвует" : "Вышел"}
-                </span>
+                {!editing && admin && (
+                  <button
+                    type="button"
+                    class="btn btn-secondary btn-sm"
+                    disabled={busy !== null || editor !== null}
+                    onClick={() => openEditor(member)}
+                  >
+                    Изм.
+                  </button>
+                )}
               </div>
 
               {!editing && (
-                <>
-                  <details>
-                    <summary class="field-label">
-                      Периоды участия ({member.periods.length})
-                    </summary>
+                <details>
+                  <summary class="row-meta" style={{ cursor: "pointer" }}>
+                    Периоды участия ({member.periods.length})
+                  </summary>
 
-                    <div class="stack-sm">
-                      <p class="hint">
-                        {trip.timezone}. Начало включено, окончание исключено.
-                      </p>
+                  <div class="stack-sm" style={{ marginTop: "6px" }}>
+                    <p class="hint text-small">
+                      {trip.timezone} · полуинтервал [начало, конец)
+                    </p>
 
-                      {member.periods.length === 0 && (
-                        <p class="muted">Периодов участия нет.</p>
-                      )}
+                    {member.periods.length === 0 && (
+                      <p class="muted text-small">Периодов участия нет.</p>
+                    )}
 
-                      {[...member.periods]
-                        .sort((a, b) => a.start_at - b.start_at)
-                        .map((period) => (
-                          <div key={period.id} class="period-card">
-                            <strong>Доля {formatPersons(period.persons_x100)}</strong>
-                            <p class="text-small">
-                              С {formatTimestamp(period.start_at, trip.timezone)}
-                            </p>
-                            <p class="text-small">
-                              {period.end_at === null
-                                ? "Без даты окончания"
-                                : `До ${formatTimestamp(period.end_at, trip.timezone)}`}
-                            </p>
-                          </div>
-                        ))}
-                    </div>
-                  </details>
-
-                  {admin && (
-                    <button
-                      type="button"
-                      class="btn btn-secondary btn-block"
-                      disabled={busy !== null || editor !== null}
-                      onClick={() => openEditor(member)}
-                    >
-                      Редактировать
-                    </button>
-                  )}
-                </>
+                    {[...member.periods]
+                      .sort((a, b) => a.start_at - b.start_at)
+                      .map((period) => (
+                        <div key={period.id} class="period-card">
+                          <strong>Доля {formatPersons(period.persons_x100)}</strong>
+                          <p class="text-small">
+                            {formatTimestamp(period.start_at, trip.timezone)}
+                            {" — "}
+                            {period.end_at === null
+                              ? "по н.в."
+                              : formatTimestamp(period.end_at, trip.timezone)}
+                          </p>
+                        </div>
+                      ))}
+                  </div>
+                </details>
               )}
 
               {editing && editor && (

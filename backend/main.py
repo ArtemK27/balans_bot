@@ -207,7 +207,7 @@ def create_app(
         app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
 
     if index_file.is_file():
-        @app.get("/", include_in_schema=False)
+        @app.api_route("/", methods=["GET", "HEAD"], include_in_schema=False)
         async def serve_spa_root() -> FileResponse:
             return FileResponse(
                 index_file,

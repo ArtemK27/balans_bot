@@ -409,14 +409,16 @@ export function OverviewScreen(props: OverviewScreenProps) {
                   <span class="transfer-names">
                     <span>{transfer.from_name}</span>
 
-                    <span
-                      class="transfer-arrow"
-                      aria-hidden="true"
-                    >
-                      →
-                    </span>
+                    <span class="transfer-to">
+                      <span
+                        class="transfer-arrow"
+                        aria-hidden="true"
+                      >
+                        →
+                      </span>
 
-                    <span>{transfer.to_name}</span>
+                      <span>{transfer.to_name}</span>
+                    </span>
                   </span>
 
                   <span class="row-right">
@@ -433,8 +435,7 @@ export function OverviewScreen(props: OverviewScreenProps) {
             </div>
 
             <p class="hint text-small">
-              Нажмите на перевод, чтобы скопировать точную сумму
-              для банковского приложения.
+              Нажмите на строку, чтобы скопировать сумму.
             </p>
           </>
         ) : (
@@ -465,30 +466,23 @@ export function OverviewScreen(props: OverviewScreenProps) {
         {members.length > 0 ? (
           <div class="list">
             {members.map((member) => (
-              <div class="row wrap" key={member.id}>
-                <div
-                  class="row-main"
-                  style={{ flexBasis: "160px" }}
-                >
+              <div class="row" key={member.id}>
+                <div class="row-main">
                   <div class="row-title">
-                    {member.display_name}
-                    {member.id === me?.id && " · вы"}
+                    <span>{member.display_name}</span>
+                    {member.id === me?.id && (
+                      <span class="badge badge-info badge-xs">вы</span>
+                    )}
+                    <span class="badge badge-muted badge-xs">
+                      {member.current_persons_x100 === null
+                        ? "вышел"
+                        : `×${formatPersons(member.current_persons_x100)}`}
+                    </span>
                   </div>
 
                   <div class="row-meta">
-                    {member.current_persons_x100 === null
-                      ? "Сейчас не участвует"
-                      : `Доля семьи ${formatPersons(
-                          member.current_persons_x100,
-                        )}`}
-                  </div>
-
-                  <div class="row-meta">
-                    Оплачено {formatRubles(member.paid_kopecks)}
-                  </div>
-
-                  <div class="row-meta">
-                    Доля расходов {formatRubles(member.share_kopecks)}
+                    Оплачено {formatRubles(member.paid_kopecks)} · доля{" "}
+                    {formatRubles(member.share_kopecks)}
                   </div>
                 </div>
 
@@ -497,10 +491,10 @@ export function OverviewScreen(props: OverviewScreenProps) {
 
                   <span class="row-meta">
                     {member.balance_kopecks > 0
-                      ? "К получению"
+                      ? "к получению"
                       : member.balance_kopecks < 0
-                        ? "К оплате"
-                        : "Рассчитано"}
+                        ? "к оплате"
+                        : "в нуле"}
                   </span>
                 </div>
               </div>

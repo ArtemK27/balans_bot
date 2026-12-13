@@ -369,7 +369,7 @@ export function ExpensesScreen(props: ExpensesScreenProps) {
 
         <button
           type="button"
-          class="btn btn-primary"
+          class="btn btn-primary btn-sm"
           disabled={deleting || members.length === 0}
           onClick={props.onAddExpense}
         >
@@ -493,8 +493,8 @@ export function ExpensesScreen(props: ExpensesScreenProps) {
               }}
               onClick={() => toggle(open ? null : expense.id)}
             >
-              <span class="row-main stack-sm">
-                <span class="section-heading wrap">
+              <span class="row-main">
+                <span class="expense-top">
                   <span class="expense-description">
                     {expense.description || "Без описания"}
                   </span>
@@ -504,54 +504,33 @@ export function ExpensesScreen(props: ExpensesScreenProps) {
                   </span>
                 </span>
 
-                <span class="row-meta">
-                  {expense.payer_name}
-                  {" · "}
-                  <span class="expense-date">
-                    {formatTimestamp(
-                      expense.spent_at,
-                      trip.timezone,
-                    )}
+                <span class="expense-subrow">
+                  <span class="row-meta" style={{ marginTop: 0 }}>
+                    {expense.payer_name}
+                    {" · "}
+                    <span class="expense-date">
+                      {formatTimestamp(
+                        expense.spent_at,
+                        trip.timezone,
+                      )}
+                    </span>
                   </span>
-                </span>
 
-                <span class="inline wrap">
-                  <span class="badge badge-info">
-                    {splitModeLabels[expense.split_mode]}
-                  </span>
+                  {expense.split_mode !== "by_family_auto" && (
+                    <span class="badge badge-info badge-xs">
+                      {splitModeLabels[expense.split_mode]}
+                    </span>
+                  )}
 
                   {expense.has_receipt_photo && (
-                    <span class="badge badge-muted">
-                      <svg
-                        width="14"
-                        height="14"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        stroke-width="2"
-                        stroke-linecap="round"
-                        stroke-linejoin="round"
-                        aria-hidden="true"
-                      >
-                        <path d="M3 6h4l2-3h6l2 3h4v14H3Z" />
-                        <circle cx="12" cy="13" r="4" />
-                      </svg>
-
-                      Фото чека
+                    <span class="badge badge-muted badge-xs">
+                      Чек
                     </span>
                   )}
 
                   {createdForAnother && (
-                    <span
-                      class="badge badge-warn"
-                      style={{
-                        whiteSpace: "normal",
-                        overflowWrap: "anywhere",
-                      }}
-                    >
-                      Внёс {expense.creator_name}
-                      {" за "}
-                      {expense.payer_name}
+                    <span class="badge badge-warn badge-xs">
+                      внёс {expense.creator_name}
                     </span>
                   )}
                 </span>
@@ -559,8 +538,8 @@ export function ExpensesScreen(props: ExpensesScreenProps) {
 
               <span class="row-chevron" aria-hidden="true">
                 <svg
-                  width="20"
-                  height="20"
+                  width="18"
+                  height="18"
                   viewBox="0 0 24 24"
                   fill="none"
                   stroke="currentColor"
@@ -580,17 +559,19 @@ export function ExpensesScreen(props: ExpensesScreenProps) {
             </button>
 
             {open && (
-              <div class="stack" id={detailsId}>
+              <div class="stack expense-details" id={detailsId}>
                 <div class="stack-sm">
-                  <h3 class="card-title">
-                    Распределение по семьям
-                  </h3>
+                  <div class="section-heading">
+                    <h3 class="section-title" style={{ marginInline: 0 }}>
+                      Распределение · {splitModeLabels[expense.split_mode]}
+                    </h3>
+                  </div>
 
                   <div style={{ overflowX: "auto" }}>
                     <table
                       class="w-full text-small"
                       style={{
-                        borderSpacing: "4px 8px",
+                        borderSpacing: "4px 5px",
                         textAlign: "left",
                       }}
                     >

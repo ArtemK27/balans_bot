@@ -909,14 +909,20 @@ function ExpenseEditor(props: ExpenseFormScreenProps) {
                 onInput={(event) => change({ amount: event.currentTarget.value })}
               />
               <span
-                class={parsedAmount.ok ? "text-accent" : "field-error"}
+                class={
+                  parsedAmount.ok
+                    ? "text-accent"
+                    : form.amount
+                      ? "field-error"
+                      : "field-hint"
+                }
                 aria-live="polite"
               >
                 {parsedAmount.ok
-                  ? formatRubles(parsedAmount.value)
+                  ? `Итого: ${formatRubles(parsedAmount.value)}`
                   : form.amount
                     ? parsedAmount.error
-                    : "Введите сумму траты."}
+                    : "Можно сложить несколько сумм через +."}
               </span>
             </label>
 
