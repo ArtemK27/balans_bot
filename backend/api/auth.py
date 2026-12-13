@@ -175,24 +175,23 @@ async def authorize_group_member(
         )
 
     try:
-        is_member = await permissions.is_member(bot, group.telegram_chat_id, user.user_id)
-        is_admin = await permissions.is_admin(bot, group.telegram_chat_id, user.user_id)
+        access = await permissions.get_access(bot, group.telegram_chat_id, user.user_id)
     except PermissionCheckError as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=str(exc),
         ) from exc
 
-    if not is_member:
+    if not access.is_member:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Доступ разрешён только участникам этой Telegram-группы",
         )
 
-    if require_admin and not is_admin:
+    if require_admin and not access.is_admin:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Это действие доступно только администраторам группы",
         )
 
-    return GroupAuthContext(user=user, group=group, is_admin=is_admin)
+    return GroupAuthContext(user=user, group=group, is_admin=access.is_admin)

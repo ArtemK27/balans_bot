@@ -46,6 +46,7 @@ export interface MemberDTO {
   display_name: string;
   is_active: boolean;
   current_persons_x100: number | null;
+  periods_version: number;
   periods: PeriodDTO[];
   paid_kopecks: number;
   share_kopecks: number;
@@ -121,6 +122,7 @@ export interface PeriodInputDTO {
 export interface UpdateMemberRequest {
   display_name?: string | null;
   periods?: PeriodInputDTO[] | null;
+  expected_periods_version?: number | null;
 }
 
 export interface ExpenseShareInputDTO {

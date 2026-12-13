@@ -8,6 +8,11 @@ from pydantic import BaseModel, Field
 
 from backend.calc import SplitMode
 
+MIN_UNIX_TS = 1
+MAX_UNIX_TS = 4_102_444_800  # 2100-01-01T00:00:00Z (safe for datetime.fromtimestamp across OSes)
+MAX_AMOUNT_KOPECKS = 100_000_000_00
+MAX_WEIGHT_X100 = 1_000_000
+
 
 class GroupDTO(BaseModel):
     id: int
@@ -51,6 +56,7 @@ class MemberDTO(BaseModel):
     display_name: str
     is_active: bool
     current_persons_x100: int | None
+    periods_version: int = 1
     periods: list[PeriodDTO]
     paid_kopecks: int
     share_kopecks: int
@@ -124,26 +130,27 @@ class JoinTripRequest(BaseModel):
 
 class PeriodInputDTO(BaseModel):
     persons_x100: int = Field(gt=0, le=10_000)
-    start_at: int = Field(gt=0)
-    end_at: int | None = None
+    start_at: int = Field(ge=MIN_UNIX_TS, le=MAX_UNIX_TS)
+    end_at: int | None = Field(default=None, ge=MIN_UNIX_TS, le=MAX_UNIX_TS)
 
 
 class UpdateMemberRequest(BaseModel):
     display_name: str | None = Field(default=None, min_length=1, max_length=80)
     periods: list[PeriodInputDTO] | None = None
+    expected_periods_version: int | None = Field(default=None, ge=1)
 
 
 class ExpenseShareInputDTO(BaseModel):
     member_id: int
-    weight_x100: int | None = Field(default=None, ge=0)
-    amount_kopecks: int | None = Field(default=None, ge=0)
+    weight_x100: int | None = Field(default=None, ge=0, le=MAX_WEIGHT_X100)
+    amount_kopecks: int | None = Field(default=None, ge=0, le=MAX_AMOUNT_KOPECKS)
 
 
 class CreateExpenseRequest(BaseModel):
     payer_member_id: int
-    amount_kopecks: int = Field(gt=0, le=100_000_000_00)
+    amount_kopecks: int = Field(gt=0, le=MAX_AMOUNT_KOPECKS)
     description: str = Field(min_length=1, max_length=300)
-    spent_at: int | None = None
+    spent_at: int | None = Field(default=None, ge=MIN_UNIX_TS, le=MAX_UNIX_TS)
     split_mode: SplitMode = SplitMode.BY_FAMILY_AUTO
     shares: list[ExpenseShareInputDTO] = Field(default_factory=list)
     idempotency_key: str = Field(min_length=8, max_length=128)
@@ -152,8 +159,8 @@ class CreateExpenseRequest(BaseModel):
 class UpdateExpenseRequest(BaseModel):
     expected_version: int = Field(ge=1)
     payer_member_id: int
-    amount_kopecks: int = Field(gt=0, le=100_000_000_00)
+    amount_kopecks: int = Field(gt=0, le=MAX_AMOUNT_KOPECKS)
     description: str = Field(min_length=1, max_length=300)
-    spent_at: int = Field(gt=0)
+    spent_at: int = Field(ge=MIN_UNIX_TS, le=MAX_UNIX_TS)
     split_mode: SplitMode
     shares: list[ExpenseShareInputDTO] = Field(default_factory=list)

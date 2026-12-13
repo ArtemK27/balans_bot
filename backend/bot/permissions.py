@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import time
+from dataclasses import dataclass
 
 from aiogram import Bot
 from aiogram.enums import ChatMemberStatus
@@ -12,14 +13,20 @@ from aiogram.exceptions import TelegramAPIError
 logger = logging.getLogger(__name__)
 
 _ADMIN_STATUSES = frozenset({ChatMemberStatus.CREATOR, ChatMemberStatus.ADMINISTRATOR})
-_MEMBER_STATUSES = frozenset(
+_ACTIVE_MEMBER_STATUSES = frozenset(
     {
         ChatMemberStatus.CREATOR,
         ChatMemberStatus.ADMINISTRATOR,
         ChatMemberStatus.MEMBER,
-        ChatMemberStatus.RESTRICTED,
     }
 )
+
+
+@dataclass(frozen=True, slots=True)
+class MemberAccess:
+    status: ChatMemberStatus
+    is_member: bool
+    is_admin: bool
 
 
 class PermissionCheckError(RuntimeError):
@@ -31,9 +38,9 @@ class ChatPermissionChecker:
 
     def __init__(self, ttl_seconds: float = 60.0) -> None:
         self.ttl_seconds = ttl_seconds
-        self._cache: dict[tuple[int, int], tuple[ChatMemberStatus, float]] = {}
+        self._cache: dict[tuple[int, int], tuple[MemberAccess, float]] = {}
 
-    async def get_status(self, bot: Bot, chat_id: int, user_id: int) -> ChatMemberStatus:
+    async def get_access(self, bot: Bot, chat_id: int, user_id: int) -> MemberAccess:
         key = (chat_id, user_id)
         now = time.monotonic()
         cached = self._cache.get(key)
@@ -54,16 +61,27 @@ class ChatPermissionChecker:
             ) from exc
 
         status = ChatMemberStatus(member.status)
-        self._cache[key] = (status, now + self.ttl_seconds)
-        return status
+        if status == ChatMemberStatus.RESTRICTED:
+            is_member = bool(getattr(member, "is_member", False))
+        else:
+            is_member = status in _ACTIVE_MEMBER_STATUSES
+
+        access = MemberAccess(
+            status=status,
+            is_member=is_member,
+            is_admin=status in _ADMIN_STATUSES,
+        )
+        self._cache[key] = (access, now + self.ttl_seconds)
+        return access
+
+    async def get_status(self, bot: Bot, chat_id: int, user_id: int) -> ChatMemberStatus:
+        return (await self.get_access(bot, chat_id, user_id)).status
 
     async def is_admin(self, bot: Bot, chat_id: int, user_id: int) -> bool:
-        status = await self.get_status(bot, chat_id, user_id)
-        return status in _ADMIN_STATUSES
+        return (await self.get_access(bot, chat_id, user_id)).is_admin
 
     async def is_member(self, bot: Bot, chat_id: int, user_id: int) -> bool:
-        status = await self.get_status(bot, chat_id, user_id)
-        return status in _MEMBER_STATUSES
+        return (await self.get_access(bot, chat_id, user_id)).is_member
 
     def invalidate(self, chat_id: int, user_id: int) -> None:
         self._cache.pop((chat_id, user_id), None)

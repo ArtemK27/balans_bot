@@ -51,22 +51,36 @@ class TelegramBackupSink:
 
 def _create_online_backup_sync(db_path: Path, backup_dir: Path, timestamp_str: str) -> Path:
     """Create a consistent SQLite snapshot using the Online Backup API and compress to .db.gz."""
+    if not db_path.is_file():
+        raise FileNotFoundError(f"Исходный файл БД не найден: {db_path}")
+
     backup_dir.mkdir(parents=True, exist_ok=True)
     raw_snapshot = backup_dir / f"balans_{timestamp_str}.db"
     gz_path = backup_dir / f"balans_{timestamp_str}.db.gz"
     tmp_gz = backup_dir / f".balans_{timestamp_str}.db.gz.tmp"
 
-    src_conn = sqlite3.connect(str(db_path), timeout=10.0)
-    try:
-        dst_conn = sqlite3.connect(str(raw_snapshot))
-        try:
-            src_conn.backup(dst_conn)
-        finally:
-            dst_conn.close()
-    finally:
-        src_conn.close()
+    # Open source via URI mode=rw so SQLite never silently creates an empty DB if missing,
+    # while still working reliably with WAL (-shm/-wal).
+    src_uri = f"{db_path.resolve().as_uri()}?mode=rw"
 
     try:
+        src_conn = sqlite3.connect(src_uri, uri=True, timeout=10.0)
+        try:
+            dst_conn = sqlite3.connect(str(raw_snapshot))
+            try:
+                src_conn.backup(dst_conn)
+                cur = dst_conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name='schema_migrations'"
+                )
+                if cur.fetchone() is None:
+                    raise RuntimeError(
+                        "Резервная копия не содержит таблицы schema_migrations (пустая или повреждённая БД)"
+                    )
+            finally:
+                dst_conn.close()
+        finally:
+            src_conn.close()
+
         with raw_snapshot.open("rb") as f_in, gzip.open(tmp_gz, "wb", compresslevel=6) as f_out:
             shutil.copyfileobj(f_in, f_out)
         tmp_gz.replace(gz_path)

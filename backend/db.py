@@ -54,80 +54,140 @@ class Database:
         self._read_conn: aiosqlite.Connection | None = None
         self._write_lock = asyncio.Lock()
         self._read_lock = asyncio.Lock()
+        self._write_healthy = True
+        self._read_healthy = True
 
     async def connect(self) -> None:
         """Open read/write connections, configure PRAGMAs, and apply pending migrations."""
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._write_healthy = True
+        self._read_healthy = True
 
-        write_conn = await aiosqlite.connect(
-            self.db_path,
-            isolation_level=None,  # explicit BEGIN IMMEDIATE / COMMIT / ROLLBACK
-        )
-        write_conn.row_factory = aiosqlite.Row
-        await write_conn.execute("PRAGMA journal_mode=WAL;")
-        await write_conn.execute("PRAGMA foreign_keys=ON;")
-        await write_conn.execute("PRAGMA busy_timeout=5000;")
-        await write_conn.execute("PRAGMA synchronous=NORMAL;")
-        self._write_conn = write_conn
+        try:
+            write_conn = await aiosqlite.connect(
+                self.db_path,
+                isolation_level=None,  # explicit BEGIN IMMEDIATE / COMMIT / ROLLBACK
+            )
+            self._write_conn = write_conn
+            write_conn.row_factory = aiosqlite.Row
+            await write_conn.execute("PRAGMA journal_mode=WAL;")
+            await write_conn.execute("PRAGMA foreign_keys=ON;")
+            await write_conn.execute("PRAGMA busy_timeout=5000;")
+            await write_conn.execute("PRAGMA synchronous=FULL;")
 
-        read_conn = await aiosqlite.connect(
-            self.db_path,
-            isolation_level=None,
-        )
-        read_conn.row_factory = aiosqlite.Row
-        await read_conn.execute("PRAGMA foreign_keys=ON;")
-        await read_conn.execute("PRAGMA busy_timeout=5000;")
-        await read_conn.execute("PRAGMA query_only=ON;")
-        self._read_conn = read_conn
+            read_conn = await aiosqlite.connect(
+                self.db_path,
+                isolation_level=None,
+            )
+            self._read_conn = read_conn
+            read_conn.row_factory = aiosqlite.Row
+            await read_conn.execute("PRAGMA foreign_keys=ON;")
+            await read_conn.execute("PRAGMA busy_timeout=5000;")
+            await read_conn.execute("PRAGMA query_only=ON;")
 
-        await self.apply_migrations()
+            await self.apply_migrations()
+        except BaseException:
+            await self.close()
+            raise
 
     async def close(self) -> None:
         """Close read and write SQLite connections cleanly."""
         if self._read_conn is not None:
-            await self._read_conn.close()
-            self._read_conn = None
+            try:
+                await self._read_conn.close()
+            finally:
+                self._read_conn = None
         if self._write_conn is not None:
-            await self._write_conn.close()
-            self._write_conn = None
+            try:
+                await self._write_conn.close()
+            finally:
+                self._write_conn = None
+
+    @staticmethod
+    async def _force_rollback(conn: aiosqlite.Connection) -> bool:
+        """Queue ROLLBACK on the aiosqlite worker thread and wait until settled.
+
+        Because aiosqlite executes queued SQL on a background thread, a CancelledError
+        during BEGIN or COMMIT may arrive before the worker finishes executing that
+        statement. Queuing ROLLBACK unconditionally guarantees FIFO ordering after any
+        pending BEGIN/COMMIT and leaves the connection outside any transaction.
+        """
+        rollback_task = asyncio.ensure_future(conn.execute("ROLLBACK"))
+        while not rollback_task.done():
+            try:
+                await asyncio.shield(rollback_task)
+            except asyncio.CancelledError:
+                pass
+            except (sqlite3.Error, RuntimeError):
+                break
+
+        if rollback_task.cancelled():
+            return False
+
+        exc = rollback_task.exception()
+        if exc is not None:
+            if (
+                isinstance(exc, sqlite3.OperationalError)
+                and "no transaction is active" in str(exc).lower()
+            ):
+                return not conn.in_transaction
+            return False
+
+        return not conn.in_transaction
 
     @asynccontextmanager
     async def write_transaction(self) -> AsyncIterator[aiosqlite.Connection]:
         """Acquire the write lock and execute inside an explicit BEGIN IMMEDIATE transaction."""
         if self._write_conn is None:
             raise RuntimeError("Database is not connected")
+        if not self._write_healthy:
+            raise RuntimeError("Database write connection is in an unhealthy state")
 
         async with self._write_lock:
             conn = self._write_conn
-            await conn.execute("BEGIN IMMEDIATE")
+            committed = False
             try:
+                await conn.execute("BEGIN IMMEDIATE")
                 yield conn
-            except BaseException:
-                if conn.in_transaction:
-                    await conn.execute("ROLLBACK")
-                raise
-            else:
                 if conn.in_transaction:
                     await conn.execute("COMMIT")
+                committed = True
+            except BaseException:
+                if not committed:
+                    ok = await self._force_rollback(conn)
+                    if not ok:
+                        self._write_healthy = False
+                raise
 
     @asynccontextmanager
     async def read_transaction(self) -> AsyncIterator[aiosqlite.Connection]:
         """Execute a consistent read-only WAL snapshot transaction."""
         if self._read_conn is None:
             raise RuntimeError("Database is not connected")
+        if not self._read_healthy:
+            raise RuntimeError("Database read connection is in an unhealthy state")
 
         async with self._read_lock:
             conn = self._read_conn
-            await conn.execute("BEGIN DEFERRED")
             try:
+                await conn.execute("BEGIN DEFERRED")
                 yield conn
             finally:
-                if conn.in_transaction:
-                    await conn.execute("ROLLBACK")
+                ok = await self._force_rollback(conn)
+                if not ok:
+                    self._read_healthy = False
 
     async def health_check(self) -> bool:
-        """Verify SQLite connectivity with SELECT 1."""
-        if self._read_conn is None:
+        """Verify SQLite connectivity and healthy read/write connections."""
+        if (
+            self._read_conn is None
+            or self._write_conn is None
+            or not self._read_healthy
+            or not self._write_healthy
+        ):
+            return False
+        if self._write_conn.in_transaction and not self._write_lock.locked():
+            self._write_healthy = False
             return False
         try:
             async with self.read_transaction() as conn:

@@ -72,86 +72,93 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        db = Database(db_path=cfg.db_path, migrations_dir=cfg.migrations_dir)
-        await db.connect()
-        repo = TripRepository(db, default_timezone=cfg.default_timezone)
-        permissions = ChatPermissionChecker(ttl_seconds=60.0)
+        if start_bot and not cfg.bot_token:
+            raise RuntimeError(
+                "BOT_TOKEN is required when start_bot=True (set BOT_TOKEN in .env)"
+            )
 
-        sinks: list[BackupSink] = []
+        db = Database(db_path=cfg.db_path, migrations_dir=cfg.migrations_dir)
         bot: Bot | None = None
         dp: Dispatcher | None = None
         polling_task: asyncio.Task[None] | None = None
         backup_task: asyncio.Task[None] | None = None
-        bot_enabled = bool(start_bot and cfg.bot_token)
-
-        if bot_enabled:
-            bot = Bot(token=cfg.bot_token)
-            if cfg.backup_chat_id is not None:
-                sinks.append(TelegramBackupSink(bot=bot, chat_id=cfg.backup_chat_id))
-
-        backup_service = BackupService(
-            db_path=cfg.db_path,
-            backup_dir=cfg.backup_dir,
-            retention_days=cfg.backup_retention_days,
-            sinks=sinks,
-        )
-
-        if bot_enabled and bot is not None:
-            me = await bot.get_me()
-            bot_username = me.username or ""
-            dp = Dispatcher(storage=MemoryStorage())
-            bot_ctx = BotContext(
-                repo=repo,
-                settings=cfg,
-                permissions=permissions,
-                backup_service=backup_service,
-                bot_username=bot_username,
-            )
-            dp.include_router(build_router(bot_ctx))
-            polling_task = asyncio.create_task(
-                dp.start_polling(
-                    bot,
-                    handle_signals=False,
-                    allowed_updates=[
-                        "message",
-                        "edited_message",
-                        "callback_query",
-                    ],
-                ),
-                name="aiogram_polling",
-            )
-            logger.info("Started aiogram polling as @%s", bot_username)
-        else:
-            logger.warning(
-                "Bot polling is disabled (start_bot=%s, token_set=%s)",
-                start_bot,
-                bool(cfg.bot_token),
-            )
-
-        if start_backup_scheduler:
-            backup_task = asyncio.create_task(
-                daily_backup_loop(
-                    backup_service,
-                    hour_utc=cfg.backup_hour_utc,
-                    minute_utc=cfg.backup_minute_utc,
-                ),
-                name="daily_backup_loop",
-            )
-
-        app.state.runtime = AppRuntime(
-            settings=cfg,
-            db=db,
-            repo=repo,
-            permissions=permissions,
-            backup_service=backup_service,
-            bot_enabled=bot_enabled,
-            bot=bot,
-            dispatcher=dp,
-            polling_task=polling_task,
-            backup_task=backup_task,
-        )
 
         try:
+            await db.connect()
+            repo = TripRepository(db, default_timezone=cfg.default_timezone)
+            permissions = ChatPermissionChecker(ttl_seconds=60.0)
+
+            sinks: list[BackupSink] = []
+            bot_enabled = bool(start_bot and cfg.bot_token)
+
+            if bot_enabled:
+                bot = Bot(token=cfg.bot_token)
+                if cfg.backup_chat_id is not None:
+                    sinks.append(TelegramBackupSink(bot=bot, chat_id=cfg.backup_chat_id))
+
+            backup_service = BackupService(
+                db_path=cfg.db_path,
+                backup_dir=cfg.backup_dir,
+                retention_days=cfg.backup_retention_days,
+                sinks=sinks,
+            )
+
+            if bot_enabled and bot is not None:
+                me = await bot.get_me()
+                bot_username = me.username or ""
+                dp = Dispatcher(storage=MemoryStorage())
+                bot_ctx = BotContext(
+                    repo=repo,
+                    settings=cfg,
+                    permissions=permissions,
+                    backup_service=backup_service,
+                    bot_username=bot_username,
+                )
+                dp.include_router(build_router(bot_ctx))
+                polling_task = asyncio.create_task(
+                    dp.start_polling(
+                        bot,
+                        handle_signals=False,
+                        handle_as_tasks=False,
+                        allowed_updates=[
+                            "message",
+                            "edited_message",
+                            "callback_query",
+                        ],
+                    ),
+                    name="aiogram_polling",
+                )
+                logger.info("Started aiogram polling as @%s", bot_username)
+            else:
+                logger.warning(
+                    "Bot polling is disabled (start_bot=%s, token_set=%s)",
+                    start_bot,
+                    bool(cfg.bot_token),
+                )
+
+            if start_backup_scheduler:
+                backup_task = asyncio.create_task(
+                    daily_backup_loop(
+                        backup_service,
+                        hour_utc=cfg.backup_hour_utc,
+                        minute_utc=cfg.backup_minute_utc,
+                    ),
+                    name="daily_backup_loop",
+                )
+
+            app.state.runtime = AppRuntime(
+                settings=cfg,
+                db=db,
+                repo=repo,
+                permissions=permissions,
+                backup_service=backup_service,
+                bot_enabled=bot_enabled,
+                bot=bot,
+                dispatcher=dp,
+                polling_task=polling_task,
+                backup_task=backup_task,
+            )
+
             yield
         finally:
             if backup_task is not None and not backup_task.done():

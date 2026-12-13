@@ -290,7 +290,11 @@ export function OverviewScreen(props: OverviewScreenProps) {
             void props.onJoinTrip({
               persons_x100: parsedPersons.value,
               start_mode:
-                hasExpenses || me ? startMode : "trip_start",
+                (me?.periods.length ?? 0) > 0
+                  ? "now"
+                  : hasExpenses
+                    ? startMode
+                    : "trip_start",
             });
           }}
         >
@@ -331,7 +335,12 @@ export function OverviewScreen(props: OverviewScreenProps) {
             )}
           </label>
 
-          {hasExpenses && (
+          {(me?.periods.length ?? 0) > 0 ? (
+            <p class="field-help">
+              Повторное присоединение начнёт новый период участия с текущего
+              момента. Прошлые траты останутся без изменений.
+            </p>
+          ) : hasExpenses ? (
             <fieldset disabled={busy}>
               <legend>Когда начать участие?</legend>
 
@@ -365,7 +374,7 @@ export function OverviewScreen(props: OverviewScreenProps) {
                   : "Прошлые траты с автоматическим распределением останутся без изменений."}
               </p>
             </fieldset>
-          )}
+          ) : null}
 
           <button
             type="submit"

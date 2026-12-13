@@ -33,6 +33,7 @@ export interface MembersScreenProps {
   onTripUpdated: (updated: TripDetailResponse, message: string) => void;
   onTripClosed: (closed: TripDetailResponse) => void;
   onTripCreated: (created: TripDetailResponse) => void;
+  onReloadTrip?: () => Promise<void>;
   onToast: (msg: string) => void;
 }
 
@@ -48,6 +49,7 @@ interface MemberDraft {
   memberId: number;
   name: string;
   timezone: string;
+  periodsVersion: number;
   periods: PeriodDraft[];
 }
 
@@ -424,6 +426,14 @@ function MembersContent(props: MembersScreenProps) {
 
         if (reason instanceof ApiError && reason.status === 0) {
           onToast("Связь прервалась. Проверьте данные перед повтором.");
+        } else if (
+          action === "member" &&
+          reason instanceof ApiError &&
+          reason.status === 409
+        ) {
+          setEditor(null);
+          onToast(message);
+          void props.onReloadTrip?.();
         }
       }
 
@@ -454,6 +464,7 @@ function MembersContent(props: MembersScreenProps) {
       memberId: member.id,
       name: member.display_name,
       timezone: detail.trip.timezone,
+      periodsVersion: member.periods_version,
       periods: [...member.periods]
         .sort((a, b) => a.start_at - b.start_at)
         .map((period) => createPeriodDraft(period, detail.trip.timezone)),
@@ -541,6 +552,7 @@ function MembersContent(props: MembersScreenProps) {
 
         if (periodsChanged(member.periods, periods)) {
           payload.periods = periods;
+          payload.expected_periods_version = draft.periodsVersion;
         }
 
         if (payload.display_name === undefined && payload.periods === undefined) {
@@ -1074,14 +1086,6 @@ function MembersContent(props: MembersScreenProps) {
                     </button>
 
                     {renderError("member")}
-
-                    {error?.action === "member" &&
-                      editor.name.trim() !== member.display_name && (
-                        <p class="hint">
-                          Если сервер отклонил периоды, имя семьи могло уже
-                          сохраниться. Проверьте его после обновления данных.
-                        </p>
-                    )}
 
                     <div class="button-row">
                       <button

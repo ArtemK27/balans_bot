@@ -29,9 +29,13 @@ async def test_wal_pragmas_and_idempotent_migrations(db: Database) -> None:
         cur = await conn.execute("PRAGMA foreign_keys;")
         assert (await cur.fetchone())[0] == 1
 
-        cur = await conn.execute("SELECT version FROM schema_migrations;")
+        cur = await conn.execute("SELECT version FROM schema_migrations ORDER BY version;")
         versions = [r["version"] for r in await cur.fetchall()]
-        assert versions == ["001_init.sql"]
+        assert versions == ["001_init.sql", "002_hardening.sql"]
+
+    async with db.write_transaction() as conn:
+        cur = await conn.execute("PRAGMA synchronous;")
+        assert (await cur.fetchone())[0] == 2  # FULL
 
     # Re-running migrations is a no-op.
     assert await db.apply_migrations() == []

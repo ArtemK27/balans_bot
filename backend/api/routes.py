@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import io
 import logging
 import time
@@ -116,6 +117,11 @@ async def _build_trip_detail(
     snapshot, calc = await repo.calculate_trip_by_id(trip_id)
     trip = snapshot.trip
 
+    ref_ts = (
+        trip.end_at
+        if trip.status == "closed" and trip.end_at is not None
+        else int(time.time())
+    )
     periods_by_member: dict[int, list[PeriodDTO]] = {}
     current_persons_by_member: dict[int, int] = {}
     for p in snapshot.periods:
@@ -127,7 +133,7 @@ async def _build_trip_detail(
                 end_at=p.end_at,
             )
         )
-        if p.end_at is None:
+        if p.start_at <= ref_ts and (p.end_at is None or ref_ts < p.end_at):
             current_persons_by_member[p.trip_member_id] = p.persons_x100
 
     member_by_id = {m.id: m for m in snapshot.members}
@@ -150,6 +156,7 @@ async def _build_trip_detail(
                 display_name=m.display_name,
                 is_active=cur_p is not None,
                 current_persons_x100=cur_p,
+                periods_version=m.periods_version,
                 periods=periods_by_member.get(m.id, []),
                 paid_kopecks=bal.paid_kopecks,
                 share_kopecks=bal.share_kopecks,
@@ -328,8 +335,8 @@ async def update_trip_api(
         runtime.bot,
         auth_ctx.group.telegram_chat_id,
         text=(
-            f"Настройки поездки обновлены: «{updated.name}» "
-            f"(часовой пояс: {updated.timezone})."
+            f"Настройки поездки обновлены: «{html.escape(updated.name)}» "
+            f"(часовой пояс: {html.escape(updated.timezone)})."
         ),
     )
     return await _build_trip_detail(repo, trip_id, auth_ctx)
@@ -434,7 +441,7 @@ async def leave_trip_api(
     await notify_member_change(
         runtime.bot,
         auth_ctx.group.telegram_chat_id,
-        text=f"<b>{name}</b> вышел(ла) из поездки.",
+        text=f"<b>{html.escape(name)}</b> вышел(ла) из поездки.",
     )
     return await _build_trip_detail(repo, trip_id, auth_ctx)
 
@@ -457,27 +464,26 @@ async def update_member_api(
     await _require_trip_in_group(repo, group_id, trip_id)
 
     changes: list[str] = []
-    try:
-        if payload.display_name is not None:
-            renamed = await repo.rename_member(
+    if payload.display_name is not None or payload.periods is not None:
+        try:
+            updated_member, _ = await repo.update_member(
                 trip_id=trip_id,
                 trip_member_id=member_id,
                 display_name=payload.display_name,
+                periods=(
+                    [(p.persons_x100, p.start_at, p.end_at) for p in payload.periods]
+                    if payload.periods is not None
+                    else None
+                ),
+                expected_periods_version=payload.expected_periods_version,
             )
-            changes.append(f"имя семьи → «{renamed.display_name}»")
+        except (NotFoundError, ConflictError, DomainValidationError) as exc:
+            raise _map_repo_error(exc) from exc
 
+        if payload.display_name is not None:
+            changes.append(f"имя семьи → «{html.escape(updated_member.display_name)}»")
         if payload.periods is not None:
-            await repo.replace_member_periods(
-                trip_id=trip_id,
-                trip_member_id=member_id,
-                periods=[
-                    (p.persons_x100, p.start_at, p.end_at)
-                    for p in payload.periods
-                ],
-            )
             changes.append("обновлены периоды участия")
-    except (NotFoundError, ConflictError, DomainValidationError) as exc:
-        raise _map_repo_error(exc) from exc
 
     if changes:
         await notify_member_change(

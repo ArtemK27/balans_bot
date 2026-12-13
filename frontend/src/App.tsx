@@ -152,6 +152,7 @@ function GroupApp({ groupId, expenseId }: GroupAppProps) {
 
   const [form, setForm] = useState<ExpenseFormState | null>(null);
   const [formDirty, setFormDirty] = useState(false);
+  const [formBusy, setFormBusy] = useState(false);
   const [busy, setBusy] = useState(false);
 
   const mutationLock = useRef(false);
@@ -234,11 +235,16 @@ function GroupApp({ groupId, expenseId }: GroupAppProps) {
   const closeForm = useCallback((): void => {
     activeRead.current?.abort();
     setFormDirty(false);
+    setFormBusy(false);
     setForm(null);
   }, []);
 
   useEffect(() => {
     setBackButton(form !== null, () => {
+      if (formBusy) {
+        return;
+      }
+
       if (
         !formDirty ||
         window.confirm("Выйти без сохранения изменений?")
@@ -248,7 +254,7 @@ function GroupApp({ groupId, expenseId }: GroupAppProps) {
     });
 
     return () => setBackButton(false);
-  }, [form, formDirty, closeForm]);
+  }, [form, formDirty, formBusy, closeForm]);
 
   useEffect(() => {
     setClosingConfirmation(form !== null && formDirty);
@@ -470,6 +476,7 @@ function GroupApp({ groupId, expenseId }: GroupAppProps) {
         <ExpenseFormScreen
           key={form.editing?.version ?? "create"}
           groupId={groupId}
+          viewerUserId={bootstrap.viewer.user_id}
           tripDetail={detail}
           editingExpense={form.editing}
           onSaved={(updated, message) => {
@@ -479,6 +486,7 @@ function GroupApp({ groupId, expenseId }: GroupAppProps) {
           onReloadTrip={reloadTrip}
           onCancel={closeForm}
           onDirtyChange={setFormDirty}
+          onBusyChange={setFormBusy}
           onToast={notify}
         />
       ) : tab === "members" ? (
@@ -493,6 +501,7 @@ function GroupApp({ groupId, expenseId }: GroupAppProps) {
             applyTrip(updated, "Поездка создана");
             navigate("overview");
           }}
+          onReloadTrip={reloadTrip}
           onToast={notify}
         />
       ) : tab === "archive" ? (

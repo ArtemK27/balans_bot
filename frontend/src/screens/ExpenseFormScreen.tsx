@@ -26,12 +26,14 @@ import {
 
 export interface ExpenseFormScreenProps {
   groupId: number;
+  viewerUserId: number;
   tripDetail: TripDetailResponse;
   editingExpense: ExpenseDTO | null;
   onSaved: (updated: TripDetailResponse, message: string) => void;
   onReloadTrip: () => Promise<void>;
   onCancel: () => void;
   onDirtyChange: (dirty: boolean) => void;
+  onBusyChange?: (busy: boolean) => void;
   onToast: (msg: string) => void;
 }
 
@@ -52,9 +54,9 @@ interface ExpenseFormData {
 }
 
 interface StoredDraft {
-  schema: 1;
+  schema: 2;
   timezone: string;
-  viewerMemberId: number | null;
+  viewerUserId: number;
   form: ExpenseFormData;
   pendingRequest: CreateExpenseRequest | null;
 }
@@ -83,8 +85,12 @@ const MODES: ReadonlyArray<{ value: SplitMode; label: string }> = [
   { value: "exact_amounts", label: "Точные суммы" },
 ];
 
-function getDraftKey(groupId: number, tripId: number): string {
-  return `balans_draft_g_${groupId}_t_${tripId}`;
+function getDraftKey(
+  groupId: number,
+  tripId: number,
+  viewerUserId: number,
+): string {
+  return `balans_draft_g_${groupId}_t_${tripId}_u_${viewerUserId}`;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -220,7 +226,7 @@ function buildForm(
 }
 
 function loadInitialState(props: ExpenseFormScreenProps): InitialState {
-  const { groupId, tripDetail, editingExpense } = props;
+  const { groupId, viewerUserId, tripDetail, editingExpense } = props;
   const initial = buildForm(tripDetail, editingExpense);
 
   const state: InitialState = {
@@ -236,7 +242,9 @@ function loadInitialState(props: ExpenseFormScreenProps): InitialState {
   }
 
   try {
-    const raw = localStorage.getItem(getDraftKey(groupId, tripDetail.trip.id));
+    const raw = localStorage.getItem(
+      getDraftKey(groupId, tripDetail.trip.id, viewerUserId),
+    );
 
     if (!raw) {
       return state;
@@ -246,9 +254,9 @@ function loadInitialState(props: ExpenseFormScreenProps): InitialState {
 
     if (
       !isRecord(draft) ||
-      draft.schema !== 1 ||
+      draft.schema !== 2 ||
       typeof draft.timezone !== "string" ||
-      draft.viewerMemberId !== tripDetail.viewer_member_id ||
+      draft.viewerUserId !== viewerUserId ||
       !isValidForm(draft.form)
     ) {
       return state;
@@ -437,20 +445,70 @@ export function ExpenseFormScreen(props: ExpenseFormScreenProps) {
   );
 }
 
+function calculatePendingPreview(
+  pending: CreateExpenseRequest,
+  active: Record<number, number>,
+): Distribution {
+  const weights: Record<number, number> = {};
+  const allocations: Record<number, number> = {};
+  const shares = pending.shares ?? [];
+  let exactTotal = 0;
+
+  if (pending.split_mode === "by_family_auto") {
+    Object.assign(weights, active);
+    if (Object.keys(weights).length > 0) {
+      Object.assign(
+        allocations,
+        allocateByWeights(pending.amount_kopecks, weights, 0),
+      );
+    }
+  } else if (pending.split_mode === "exact_amounts") {
+    for (const share of shares) {
+      if (share.amount_kopecks != null && share.amount_kopecks > 0) {
+        allocations[share.member_id] = share.amount_kopecks;
+        exactTotal += share.amount_kopecks;
+      }
+    }
+  } else {
+    for (const share of shares) {
+      if (share.weight_x100 != null && share.weight_x100 > 0) {
+        weights[share.member_id] = share.weight_x100;
+      }
+    }
+    if (Object.keys(weights).length > 0) {
+      Object.assign(
+        allocations,
+        allocateByWeights(pending.amount_kopecks, weights, 0),
+      );
+    }
+  }
+
+  return {
+    weights,
+    allocations,
+    shares,
+    errors: {},
+    error: null,
+    exactTotal,
+  };
+}
+
 function ExpenseEditor(props: ExpenseFormScreenProps) {
   const {
     groupId,
+    viewerUserId,
     tripDetail,
     editingExpense,
     onSaved,
     onReloadTrip,
     onCancel,
     onDirtyChange,
+    onBusyChange,
     onToast,
   } = props;
 
   const { trip, members, viewer_member_id: viewerId } = tripDetail;
-  const draftKey = getDraftKey(groupId, trip.id);
+  const draftKey = getDraftKey(groupId, trip.id, viewerUserId);
 
   const [state] = useState(() => loadInitialState(props));
   const [initial, setInitial] = useState(state.initial);
@@ -471,6 +529,8 @@ function ExpenseEditor(props: ExpenseFormScreenProps) {
   const completed = useRef(false);
   const dirtyCallback = useRef(onDirtyChange);
   dirtyCallback.current = onDirtyChange;
+  const busyCallback = useRef(onBusyChange);
+  busyCallback.current = onBusyChange;
 
   const dirty =
     !saved &&
@@ -482,12 +542,17 @@ function ExpenseEditor(props: ExpenseFormScreenProps) {
     return () => {
       mounted.current = false;
       dirtyCallback.current(false);
+      busyCallback.current?.(false);
     };
   }, []);
 
   useEffect(() => {
     dirtyCallback.current(dirty);
   }, [dirty]);
+
+  useEffect(() => {
+    busyCallback.current?.(busy);
+  }, [busy]);
 
   function storeDraft(
     data: ExpenseFormData,
@@ -498,9 +563,9 @@ function ExpenseEditor(props: ExpenseFormScreenProps) {
     }
 
     const draft: StoredDraft = {
-      schema: 1,
+      schema: 2,
       timezone: trip.timezone,
-      viewerMemberId: viewerId,
+      viewerUserId,
       form: data,
       pendingRequest: request,
     };
@@ -626,14 +691,17 @@ function ExpenseEditor(props: ExpenseFormScreenProps) {
   }, [members, spentAt]);
 
   const distribution = useMemo(
-    () => calculateDistribution(
-      form,
-      members,
-      activeResult.weights,
-      amount,
-      baseExpense,
-    ),
-    [form, members, activeResult, amount, baseExpense],
+    () =>
+      pending
+        ? calculatePendingPreview(pending, activeResult.weights)
+        : calculateDistribution(
+            form,
+            members,
+            activeResult.weights,
+            amount,
+            baseExpense,
+          ),
+    [pending, form, members, activeResult, amount, baseExpense],
   );
 
   const payer = members.find((member) => member.id === form.payerId);
@@ -797,7 +865,16 @@ function ExpenseEditor(props: ExpenseFormScreenProps) {
             reason.status !== 408
           ) {
             setPending(null);
-            storeDraft(form, null);
+            if (reason.status === 409) {
+              const refreshedForm = {
+                ...form,
+                idempotency_key: generateUuid(),
+              };
+              setForm(refreshedForm);
+              storeDraft(refreshedForm, null);
+            } else {
+              storeDraft(form, null);
+            }
           }
 
           setServerError(reason.detail);
@@ -814,15 +891,16 @@ function ExpenseEditor(props: ExpenseFormScreenProps) {
       if (mounted.current) {
         setBusy(false);
       }
+      busyCallback.current?.(false);
     }
 
     if (mounted.current) {
       setSaved(true);
       setPending(null);
-      dirtyCallback.current(false);
-      hapticNotification("success");
-      onSaved(updated, baseExpense ? "Трата изменена." : "Трата добавлена.");
     }
+    dirtyCallback.current(false);
+    hapticNotification("success");
+    onSaved(updated, baseExpense ? "Трата изменена." : "Трата добавлена.");
   }
 
   return (
@@ -1238,6 +1316,13 @@ function ExpenseEditor(props: ExpenseFormScreenProps) {
                 </>
               )}
             </div>
+
+            {pending && pending.split_mode === "by_family_auto" && (
+              <p class="hint">
+                При повторе автоматического распределения доли пересчитаются
+                по текущим периодам участия на дату траты.
+              </p>
+            )}
 
             {!baseExpense && !exact && (
               <p class="hint">

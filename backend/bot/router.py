@@ -35,7 +35,9 @@ from backend.report import render_balans_html
 from backend.repository import (
     ConflictError,
     DomainValidationError,
+    Group,
     NotFoundError,
+    Trip,
     TripRepository,
     TripSnapshot,
 )
@@ -99,14 +101,46 @@ async def _ensure_admin(
     return True, None
 
 
+def _parse_int(raw: str) -> int | None:
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        return None
+
+
+async def _require_callback_trip_in_chat(
+    ctx: BotContext,
+    callback: CallbackQuery,
+    trip_id: int,
+) -> tuple[Group, Trip] | None:
+    """Verify that callback.message belongs to a group owning `trip_id`."""
+    if callback.message is None or not _is_group(callback.message):
+        await callback.answer("Кнопка работает только в групповом чате.", show_alert=True)
+        return None
+    group = await ctx.repo.get_group_by_chat_id(callback.message.chat.id)
+    if group is None:
+        await callback.answer("Группа не найдена.", show_alert=True)
+        return None
+    trip = await ctx.repo.get_trip(trip_id)
+    if trip is None or trip.group_id != group.id:
+        await callback.answer("Поездка не принадлежит этой группе.", show_alert=True)
+        return None
+    return group, trip
+
+
 def format_status_text(snapshot: TripSnapshot, calc: TripCalculation) -> str:
     """Format the Telegram HTML summary for /status and closed-trip recap."""
     trip = snapshot.trip
+    ref_ts = (
+        trip.end_at
+        if trip.status == "closed" and trip.end_at is not None
+        else int(time.time())
+    )
     member_by_id = {m.id: m for m in snapshot.members}
     open_period_by_member = {
         p.trip_member_id: p.persons_x100
         for p in snapshot.periods
-        if p.end_at is None
+        if p.start_at <= ref_ts and (p.end_at is None or ref_ts < p.end_at)
     }
 
     lines = [
@@ -305,11 +339,23 @@ def build_router(ctx: BotContext) -> Router:
         await message.answer("Введите название новой поездки (или /cancel для отмены):")
 
     @router.message(StartTripStates.waiting_name, F.text)
-    async def on_trip_name_input(message: Message, state: FSMContext) -> None:
+    async def on_trip_name_input(message: Message, bot: Bot, state: FSMContext) -> None:
         if not _is_group(message) or message.from_user is None or not message.text:
             return
         text = message.text.strip()
         if text.startswith("/"):
+            return
+
+        allowed, err = await _ensure_admin(
+            ctx,
+            bot,
+            message.chat.id,
+            message.from_user.id,
+            is_anonymous_admin=_is_anonymous_group_admin(message),
+        )
+        if not allowed:
+            await state.clear()
+            await message.answer(err or "Недостаточно прав.")
             return
 
         group = await ctx.repo.ensure_group(message.chat.id, message.chat.title or "")
@@ -372,15 +418,23 @@ def build_router(ctx: BotContext) -> Router:
         if callback.message is None or callback.data is None:
             return
         parts = callback.data.split(":")
-        if len(parts) != 3:
+        trip_id = _parse_int(parts[1]) if len(parts) == 3 else None
+        if trip_id is None:
             await callback.answer("Некорректные данные кнопки.", show_alert=True)
             return
-        trip_id = int(parts[1])
-        chat_id = callback.message.chat.id
 
-        allowed, err = await _ensure_admin(ctx, bot, chat_id, callback.from_user.id)
+        resolved = await _require_callback_trip_in_chat(ctx, callback, trip_id)
+        if resolved is None:
+            return
+        group, _ = resolved
+
+        allowed, err = await _ensure_admin(
+            ctx, bot, group.telegram_chat_id, callback.from_user.id
+        )
         if not allowed:
-            await callback.answer(err or "Только администратор может завершить поездку.", show_alert=True)
+            await callback.answer(
+                err or "Только администратор может завершить поездку.", show_alert=True
+            )
             return
 
         try:
@@ -398,7 +452,11 @@ def build_router(ctx: BotContext) -> Router:
     async def cb_end_cancel(callback: CallbackQuery, bot: Bot) -> None:
         if callback.message is None or callback.data is None:
             return
-        initiator_id = int(callback.data.split(":")[1])
+        parts = callback.data.split(":")
+        initiator_id = _parse_int(parts[1]) if len(parts) == 2 else None
+        if initiator_id is None:
+            await callback.answer("Некорректные данные кнопки.", show_alert=True)
+            return
         if callback.from_user.id != initiator_id:
             allowed, _ = await _ensure_admin(
                 ctx, bot, callback.message.chat.id, callback.from_user.id
@@ -488,17 +546,33 @@ def build_router(ctx: BotContext) -> Router:
     async def cb_join_timing(callback: CallbackQuery) -> None:
         if callback.message is None or callback.data is None:
             return
-        action, trip_id_s, target_user_s, persons_s = callback.data.split(":")
-        trip_id = int(trip_id_s)
-        target_user_id = int(target_user_s)
-        persons_x100 = int(persons_s)
+        parts = callback.data.split(":")
+        if len(parts) != 4:
+            await callback.answer("Некорректные данные кнопки.", show_alert=True)
+            return
+        action = parts[0]
+        trip_id = _parse_int(parts[1])
+        target_user_id = _parse_int(parts[2])
+        persons_x100 = _parse_int(parts[3])
+        if (
+            trip_id is None
+            or target_user_id is None
+            or persons_x100 is None
+            or persons_x100 <= 0
+            or persons_x100 > 10_000
+        ):
+            await callback.answer("Некорректные данные кнопки.", show_alert=True)
+            return
 
         if callback.from_user.id != target_user_id:
             await callback.answer("Эта кнопка предназначена другому участнику.", show_alert=True)
             return
 
-        trip = await ctx.repo.get_trip(trip_id)
-        if trip is None or trip.status != "active":
+        resolved = await _require_callback_trip_in_chat(ctx, callback, trip_id)
+        if resolved is None:
+            return
+        _, trip = resolved
+        if trip.status != "active":
             await callback.answer("Поездка уже неактивна.", show_alert=True)
             return
 
@@ -532,7 +606,11 @@ def build_router(ctx: BotContext) -> Router:
     async def cb_join_cancel(callback: CallbackQuery) -> None:
         if callback.message is None or callback.data is None:
             return
-        target_user_id = int(callback.data.split(":")[1])
+        parts = callback.data.split(":")
+        target_user_id = _parse_int(parts[1]) if len(parts) == 2 else None
+        if target_user_id is None:
+            await callback.answer("Некорректные данные кнопки.", show_alert=True)
+            return
         if callback.from_user.id != target_user_id:
             await callback.answer("Эта кнопка предназначена другому участнику.", show_alert=True)
             return
@@ -574,12 +652,22 @@ def build_router(ctx: BotContext) -> Router:
     async def cb_leave_ok(callback: CallbackQuery) -> None:
         if callback.message is None or callback.data is None:
             return
-        _, trip_id_s, target_user_s = callback.data.split(":")
-        trip_id = int(trip_id_s)
-        target_user_id = int(target_user_s)
+        parts = callback.data.split(":")
+        if len(parts) != 3:
+            await callback.answer("Некорректные данные кнопки.", show_alert=True)
+            return
+        trip_id = _parse_int(parts[1])
+        target_user_id = _parse_int(parts[2])
+        if trip_id is None or target_user_id is None:
+            await callback.answer("Некорректные данные кнопки.", show_alert=True)
+            return
 
         if callback.from_user.id != target_user_id:
             await callback.answer("Эта кнопка предназначена другому участнику.", show_alert=True)
+            return
+
+        resolved = await _require_callback_trip_in_chat(ctx, callback, trip_id)
+        if resolved is None:
             return
 
         try:
@@ -595,7 +683,11 @@ def build_router(ctx: BotContext) -> Router:
     async def cb_leave_cancel(callback: CallbackQuery) -> None:
         if callback.message is None or callback.data is None:
             return
-        target_user_id = int(callback.data.split(":")[1])
+        parts = callback.data.split(":")
+        target_user_id = _parse_int(parts[1]) if len(parts) == 2 else None
+        if target_user_id is None:
+            await callback.answer("Некорректные данные кнопки.", show_alert=True)
+            return
         if callback.from_user.id != target_user_id:
             await callback.answer("Эта кнопка предназначена другому участнику.", show_alert=True)
             return
@@ -725,7 +817,12 @@ def build_router(ctx: BotContext) -> Router:
             return
 
         photo_file_id = message.photo[-1].file_id if message.photo else None
-        spent_at = int(time.time())
+        msg_ts = (
+            int(message.date.timestamp())
+            if message.date is not None
+            else int(time.time())
+        )
+        spent_at = max(msg_ts, active.start_at)
 
         try:
             await ctx.repo.create_expense(
@@ -737,6 +834,7 @@ def build_router(ctx: BotContext) -> Router:
                 spent_at=spent_at,
                 split_mode=SplitMode.BY_FAMILY_AUTO,
                 source_message_id=message.message_id,
+                source_chat_id=message.chat.id,
                 receipt_photo_file_id=photo_file_id,
             )
         except DomainValidationError as exc:
@@ -771,7 +869,9 @@ def build_router(ctx: BotContext) -> Router:
             active = await ctx.repo.get_active_trip(group.id)
             if active is not None:
                 exp = await ctx.repo.get_expense_by_source_message(
-                    active.id, message.message_id
+                    active.id,
+                    message.message_id,
+                    source_chat_id=message.chat.id,
                 )
                 if exp is not None:
                     expense_id = exp.id
