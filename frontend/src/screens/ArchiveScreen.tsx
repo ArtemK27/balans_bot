@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 
 import {
   ApiError,
@@ -14,9 +14,11 @@ import type {
   TripSummaryDTO,
 } from "../types";
 import {
+  formatDayKey,
+  formatDayLabel,
   formatPersons,
   formatRubles,
-  formatTimestamp,
+  formatTime,
   kopecksToInput,
 } from "../utils/money";
 
@@ -45,6 +47,11 @@ interface ArchivedExpenseProps {
   groupId: number;
   expense: ExpenseDTO;
   detail: TripDetailResponse;
+  memberNames: Map<number, string>;
+  payerUserId: number | undefined;
+  expanded: boolean;
+  onToggle: () => void;
+  onOpenReceipt: () => void;
   onToast: (msg: string) => void;
 }
 
@@ -57,20 +64,28 @@ interface ReceiptProps {
 }
 
 const SPLIT_LABELS: Record<SplitMode, string> = {
-  by_family_auto: "По активным семьям",
+  by_family_auto: "По семьям",
   selected: "Выбранные семьи",
   custom_weights: "Свои доли",
   exact_amounts: "Точные суммы",
 };
 
-function tripDates(trip: TripSummaryDTO): string {
-  const start = formatTimestamp(trip.start_at, trip.timezone);
+function tripDateRange(trip: TripSummaryDTO): string {
+  const nowTs = Math.floor(Date.now() / 1000);
+  const startLabel = formatDayLabel(trip.start_at, trip.timezone, nowTs);
 
   if (trip.end_at === null) {
-    return start;
+    return startLabel;
   }
 
-  return `${start} — ${formatTimestamp(trip.end_at, trip.timezone)}`;
+  const startKey = formatDayKey(trip.start_at, trip.timezone);
+  const endKey = formatDayKey(trip.end_at, trip.timezone);
+
+  if (startKey === endKey) {
+    return startLabel;
+  }
+
+  return `${startLabel} — ${formatDayLabel(trip.end_at, trip.timezone, nowTs)}`;
 }
 
 function describeError(reason: unknown): string {
@@ -81,6 +96,10 @@ function describeError(reason: unknown): string {
   return reason instanceof Error
     ? reason.message
     : "Не удалось загрузить данные. Попробуйте ещё раз.";
+}
+
+function formatBalance(value: number): string {
+  return formatRubles(value, { signed: true }).replace(/^-/, "−");
 }
 
 function balanceClass(value: number): string {
@@ -297,18 +316,15 @@ function Receipt({
 }
 
 function ArchivedExpense({
-  groupId,
   expense,
   detail,
+  memberNames,
+  payerUserId,
+  expanded,
+  onToggle,
+  onOpenReceipt,
   onToast,
 }: ArchivedExpenseProps) {
-  const [expanded, setExpanded] = useState(false);
-  const [receiptOpen, setReceiptOpen] = useState(false);
-
-  const memberNames = new Map(
-    detail.members.map((member) => [member.id, member.display_name] as const),
-  );
-
   const allocations = Object.entries(expense.allocations)
     .map(([id, amount]) => ({
       memberId: Number(id),
@@ -316,114 +332,173 @@ function ArchivedExpense({
     }))
     .sort((a, b) => b.amount - a.amount || a.memberId - b.memberId);
 
-  const payer = detail.members.find(
-    (member) => member.id === expense.payer_member_id,
-  );
-
   const enteredForAnother =
-    payer !== undefined && payer.user_id !== expense.created_by_user_id;
+    payerUserId !== undefined && payerUserId !== expense.created_by_user_id;
+
+  const detailsId = `archive-expense-${expense.id}`;
 
   async function copyAmount(): Promise<void> {
     const copied = await copyText(
       kopecksToInput(expense.amount_kopecks).replace(".", ","),
     );
 
-    onToast(copied ? "Сумма скопирована." : "Не удалось скопировать сумму.");
+    if (copied) {
+      hapticImpact("light");
+      onToast("Сумма скопирована");
+    } else {
+      onToast("Не удалось скопировать сумму.");
+    }
   }
 
   return (
     <article class="card stack-sm">
       <button
         type="button"
-        class="row full-width"
+        class="row"
         aria-expanded={expanded}
-        aria-controls={`archive-expense-${expense.id}`}
+        aria-controls={expanded ? detailsId : undefined}
         onClick={() => {
           hapticImpact();
-          setExpanded((value) => !value);
+          onToggle();
         }}
       >
-        <div class="row-main">
-          <div class="row-title expense-description">
-            {expense.description}
-          </div>
-          <div class="row-subtitle">
-            {expense.payer_name}
-            {expense.has_receipt_photo ? " · Есть чек" : ""}
-          </div>
-          {expense.needs_review && (
-            <div class="expense-subrow">
-              <span class="badge badge-warn badge-xs">Уточнить</span>
-            </div>
-          )}
-          <div class="expense-date">
-            {formatTimestamp(expense.spent_at, detail.trip.timezone)}
-          </div>
-        </div>
+        <span class="row-main">
+          <span class="expense-top">
+            <span class="expense-description">
+              {expense.description || "Без описания"}
+            </span>
 
-        <div class="row-end">
-          <strong class="row-amount">
-            {formatRubles(expense.amount_kopecks)}
-          </strong>
-          <span class="row-chevron" aria-hidden="true">
-            {expanded ? "⌃" : "⌄"}
+            <span class="amount">
+              {formatRubles(expense.amount_kopecks)}
+            </span>
           </span>
-        </div>
+
+          <span class="expense-subrow">
+            <span class="row-meta" style={{ marginTop: 0 }}>
+              {expense.payer_name}
+              {" · "}
+              <span class="expense-date">
+                {formatTime(expense.spent_at, detail.trip.timezone)}
+              </span>
+            </span>
+
+            {expense.needs_review && (
+              <span class="badge badge-warn badge-xs">Уточнить</span>
+            )}
+
+            {expense.split_mode !== "by_family_auto" && (
+              <span class="badge badge-info badge-xs">
+                {SPLIT_LABELS[expense.split_mode]}
+              </span>
+            )}
+
+            {expense.has_receipt_photo && (
+              <span class="badge badge-receipt badge-xs">
+                <svg
+                  width="11"
+                  height="11"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M5 3h14v18l-3.5-2-3.5 2-3.5-2L5 21Z" />
+                  <path d="M9 8h6M9 12h4" />
+                </svg>
+                Чек
+              </span>
+            )}
+
+            {enteredForAnother && (
+              <span class="badge badge-warn badge-xs">
+                внёс {expense.creator_name}
+              </span>
+            )}
+          </span>
+        </span>
+
+        <span class="row-chevron" aria-hidden="true">
+          <svg
+            width="18"
+            height="18"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <path d={expanded ? "M6 15l6-6 6 6" : "M6 9l6 6 6-6"} />
+          </svg>
+        </span>
       </button>
 
       {expanded && (
-        <div id={`archive-expense-${expense.id}`} class="stack-sm">
-          <hr />
+        <div id={detailsId} class="stack expense-details">
+          {allocations.length === 0 ? (
+            <p class="hint">Данные о распределении отсутствуют.</p>
+          ) : (
+            <div style={{ overflowX: "auto" }}>
+              <table class="alloc-table">
+                <caption class="sr-only">
+                  Распределение траты {expense.description}
+                </caption>
 
-          <div class="preview-row">
-            <span class="muted">Оплатил(а)</span>
-            <strong>{expense.payer_name}</strong>
-          </div>
+                <thead>
+                  <tr>
+                    <th scope="col">Семья</th>
+                    <th scope="col" class="text-right">
+                      Доля
+                    </th>
+                    <th scope="col" class="text-right">
+                      Сумма
+                    </th>
+                  </tr>
+                </thead>
 
-          {enteredForAnother && (
-            <p class="hint">
-              {expense.creator_name} внёс(ла) за {expense.payer_name}
-            </p>
+                <tbody>
+                  {allocations.map(({ memberId, amount }) => {
+                    const weight = expense.weights_x100[memberId];
+
+                    return (
+                      <tr key={memberId}>
+                        <th scope="row">
+                          {memberNames.get(memberId) ?? `Семья №${memberId}`}
+                        </th>
+
+                        <td class="text-right">
+                          {weight == null ? "—" : formatPersons(weight)}
+                        </td>
+
+                        <td class="text-right amount">
+                          {formatRubles(amount)}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+
+                <tfoot>
+                  <tr>
+                    <th scope="row" colSpan={2}>
+                      Итого
+                    </th>
+                    <td class="text-right amount">
+                      {formatRubles(expense.amount_kopecks)}
+                    </td>
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
           )}
-
-          <p class="field-label">{SPLIT_LABELS[expense.split_mode]}</p>
-
-          <div class="live-preview">
-            {allocations.length === 0 ? (
-              <p class="muted">Данные о распределении отсутствуют.</p>
-            ) : (
-              <>
-                {allocations.map(({ memberId, amount }) => {
-                  const weight = expense.weights_x100[memberId];
-
-                  return (
-                    <div key={memberId} class="preview-row">
-                      <span>
-                        {memberNames.get(memberId) ?? `Семья №${memberId}`}
-                        {weight !== undefined &&
-                          expense.split_mode !== "exact_amounts" && (
-                            <small class="muted">
-                              {" "}· {formatPersons(weight)}
-                            </small>
-                          )}
-                      </span>
-                      <strong>{formatRubles(amount)}</strong>
-                    </div>
-                  );
-                })}
-
-                <div class="preview-total">
-                  <span>Итого</span>
-                  <strong>{formatRubles(expense.amount_kopecks)}</strong>
-                </div>
-              </>
-            )}
-          </div>
 
           <div class="button-row">
             <button
               type="button"
-              class="btn btn-secondary"
+              class="btn btn-secondary btn-sm"
               onClick={() => void copyAmount()}
             >
               Копировать сумму
@@ -432,24 +507,14 @@ function ArchivedExpense({
             {expense.has_receipt_photo && (
               <button
                 type="button"
-                class="btn btn-outline"
-                onClick={() => setReceiptOpen(true)}
+                class="btn btn-secondary btn-sm"
+                onClick={onOpenReceipt}
               >
                 Фото чека
               </button>
             )}
           </div>
         </div>
-      )}
-
-      {receiptOpen && (
-        <Receipt
-          groupId={groupId}
-          tripId={detail.trip.id}
-          expenseId={expense.id}
-          description={expense.description}
-          onClose={() => setReceiptOpen(false)}
-        />
       )}
     </article>
   );
@@ -471,6 +536,8 @@ function ArchiveDetail({
   const [downloading, setDownloading] = useState(false);
   const [downloadError, setDownloadError] = useState("");
   const [confirmReopen, setConfirmReopen] = useState(false);
+  const [expandedId, setExpandedId] = useState<number | null>(null);
+  const [receiptExpense, setReceiptExpense] = useState<ExpenseDTO | null>(null);
 
   const downloadController = useRef<AbortController | null>(null);
   const mounted = useRef(true);
@@ -490,6 +557,8 @@ function ArchiveDetail({
 
     setDetail(null);
     setError("");
+    setExpandedId(null);
+    setReceiptExpense(null);
 
     async function load(): Promise<void> {
       try {
@@ -573,8 +642,8 @@ function ArchiveDetail({
     }
 
     if (copied) {
-      hapticNotification("success");
-      onToast(`Скопировано ${formatRubles(amount)}.`);
+      hapticImpact("light");
+      onToast("Сумма скопирована");
     } else {
       hapticNotification("warning");
       onToast("Не удалось скопировать сумму.");
@@ -583,31 +652,88 @@ function ArchiveDetail({
 
   const trip = detail?.trip ?? summary;
 
-  const expenses = detail
-    ? [...detail.expenses].sort(
-        (a, b) => b.spent_at - a.spent_at || b.id - a.id,
-      )
-    : [];
+  const memberNames = useMemo(
+    () =>
+      new Map(
+        (detail?.members ?? []).map(
+          (member) => [member.id, member.display_name] as const,
+        ),
+      ),
+    [detail?.members],
+  );
+
+  const memberUserIds = useMemo(
+    () =>
+      new Map(
+        (detail?.members ?? []).map(
+          (member) => [member.id, member.user_id] as const,
+        ),
+      ),
+    [detail?.members],
+  );
+
+  const groupedByDay = useMemo(() => {
+    if (!detail) {
+      return [];
+    }
+
+    const sorted = [...detail.expenses].sort(
+      (a, b) => b.spent_at - a.spent_at || b.id - a.id,
+    );
+    const nowTs = Math.floor(Date.now() / 1000);
+    const groups: Array<{
+      key: string;
+      label: string;
+      totalKopecks: number;
+      items: ExpenseDTO[];
+    }> = [];
+    const byKey = new Map<string, (typeof groups)[number]>();
+
+    for (const expense of sorted) {
+      const key = formatDayKey(expense.spent_at, detail.trip.timezone);
+      let group = byKey.get(key);
+
+      if (!group) {
+        group = {
+          key,
+          label: formatDayLabel(expense.spent_at, detail.trip.timezone, nowTs),
+          totalKopecks: 0,
+          items: [],
+        };
+        byKey.set(key, group);
+        groups.push(group);
+      }
+
+      group.totalKopecks += expense.amount_kopecks;
+      group.items.push(expense);
+    }
+
+    return groups;
+  }, [detail]);
 
   return (
-    <section class="screen">
+    <main class="screen">
       <button
         type="button"
-        class="btn btn-ghost"
+        class="btn btn-link archive-back-btn"
         disabled={busy}
         onClick={onBack}
       >
-        ← К списку поездок
+        <svg
+          width="16"
+          height="16"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2.2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <path d="m15 18-6-6 6-6" />
+        </svg>
+        К списку поездок
       </button>
-
-      <header class="screen-header">
-        <div>
-          <h1 class="page-title">{trip.name}</h1>
-          <p class="page-subtitle">{tripDates(trip)}</p>
-          <p class="hint">{trip.timezone} · Только просмотр</p>
-        </div>
-        <span class="badge badge-closed">Завершена</span>
-      </header>
 
       {error ? (
         <div class="card error-state" role="alert">
@@ -628,16 +754,24 @@ function ArchiveDetail({
         </div>
       ) : (
         <>
-          <div class="hero-card">
-            <div class="hero-header">
-              <span class="hero-label">Общий бюджет</span>
+          <section class="hero-card">
+            <div class="hero-header wrap">
+              <div class="grow">
+                <h1 class="hero-title">{trip.name}</h1>
+                <p class="hero-dates">{tripDateRange(trip)}</p>
+              </div>
+
+              <span class="badge badge-closed">Завершена</span>
             </div>
 
-            <div class="hero-amount">
-              {formatRubles(detail.total_kopecks)}
+            <div>
+              <div class="hero-label">Общий бюджет</div>
+              <div class="total-amount">
+                {formatRubles(detail.total_kopecks)}
+              </div>
             </div>
 
-            <div class="hero-stats">
+            <div class="hero-stats stats-grid">
               <div class="stat">
                 <span class="stat-label">Семей</span>
                 <strong class="stat-value">{detail.members.length}</strong>
@@ -647,186 +781,267 @@ function ArchiveDetail({
                 <strong class="stat-value">{detail.expenses.length}</strong>
               </div>
             </div>
-          </div>
 
-          <button
-            type="button"
-            class="btn btn-primary btn-block"
-            disabled={downloading || busy}
-            onClick={() => void download()}
-          >
-            {downloading ? "Загрузка отчёта…" : "Скачать balans.html"}
-          </button>
+            <div class="archive-hero-actions">
+              <button
+                type="button"
+                class="btn btn-primary btn-block"
+                disabled={downloading || busy}
+                onClick={() => void download()}
+              >
+                {downloading ? "Загрузка отчёта…" : "Скачать balans.html"}
+              </button>
 
-          {downloadError && (
-            <div class="alert-error" role="alert">{downloadError}</div>
-          )}
-
-          {isAdmin && (
-            <div class="stack-sm">
-              {confirmReopen ? (
-                <div class="alert-info stack-sm">
-                  <strong>Вернуть «{trip.name}» в активные?</strong>
-                  <p>
-                    Откроется добавление и редактирование трат, а участники
-                    получат уведомление в чат.
-                  </p>
-                  <div class="button-row">
-                    <button
-                      type="button"
-                      class="btn btn-secondary"
-                      disabled={busy}
-                      onClick={() => setConfirmReopen(false)}
-                    >
-                      Отмена
-                    </button>
-                    <button
-                      type="button"
-                      class="btn btn-primary"
-                      disabled={busy}
-                      onClick={() => void handleReopen()}
-                    >
-                      {busy ? "Возвращаем…" : "Да, вернуть"}
-                    </button>
-                  </div>
+              {downloadError && (
+                <div class="alert-error" role="alert">
+                  {downloadError}
                 </div>
-              ) : (
-                <>
-                  <button
-                    type="button"
-                    class="btn btn-secondary btn-block"
-                    disabled={busy || downloading || activeTripName !== null}
-                    onClick={() => {
-                      setConfirmReopen(true);
-                      hapticImpact("medium");
-                    }}
-                  >
-                    {busy ? "Возвращаем…" : "Вернуть в активные"}
-                  </button>
-                  {activeTripName !== null && (
-                    <p class="hint">
-                      Чтобы вернуть поездку, сначала завершите активную «{activeTripName}».
-                    </p>
-                  )}
-                </>
               )}
-            </div>
-          )}
 
-          <div class="card stack">
-            <h2 class="card-title">Кто кому должен</h2>
-
-            {detail.transfers.length === 0 ? (
-              <div class="alert-success">
-                Все расчёты сходятся. Переводы не требуются.
-              </div>
-            ) : (
-              <>
-                <p class="hint">Нажмите на сумму, чтобы скопировать её.</p>
-
-                <div class="list">
-                  {detail.transfers.map((transfer, index) => (
-                    <div
-                      key={`${transfer.from_member_id}-${transfer.to_member_id}-${index}`}
-                      class="row transfer-row"
-                    >
-                      <div class="row-main transfer-names">
-                        <strong>{transfer.from_name}</strong>
-                        <span class="transfer-arrow" aria-hidden="true"> → </span>
-                        <span class="sr-only"> переводит </span>
-                        <strong>{transfer.to_name}</strong>
-                      </div>
-
+              {isAdmin &&
+                (confirmReopen ? (
+                  <div class="alert-info stack-sm">
+                    <strong>Вернуть «{trip.name}» в активные?</strong>
+                    <p>
+                      Снова откроется добавление и правка трат, а в чат придёт
+                      уведомление.
+                    </p>
+                    <div class="button-row">
                       <button
                         type="button"
-                        class="btn btn-ghost transfer-amount"
-                        aria-label={`Скопировать ${formatRubles(transfer.amount_kopecks)}`}
-                        onClick={() => void copyTransfer(transfer.amount_kopecks)}
+                        class="btn btn-secondary"
+                        disabled={busy}
+                        onClick={() => setConfirmReopen(false)}
                       >
-                        {formatRubles(transfer.amount_kopecks)}
+                        Отмена
+                      </button>
+                      <button
+                        type="button"
+                        class="btn btn-primary"
+                        disabled={busy}
+                        onClick={() => void handleReopen()}
+                      >
+                        {busy ? "Возвращаем…" : "Да, вернуть"}
                       </button>
                     </div>
-                  ))}
-                </div>
-              </>
-            )}
-          </div>
+                  </div>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      class="btn btn-secondary btn-block"
+                      disabled={busy || downloading || activeTripName !== null}
+                      onClick={() => {
+                        setConfirmReopen(true);
+                        hapticImpact("medium");
+                      }}
+                    >
+                      {busy ? "Возвращаем…" : "Вернуть в активные"}
+                    </button>
+                    {activeTripName !== null && (
+                      <p class="hint">
+                        Сначала завершите активную поездку «{activeTripName}».
+                      </p>
+                    )}
+                  </>
+                ))}
+            </div>
+          </section>
 
-          <div class="card stack">
-            <h2 class="card-title">Балансы семей</h2>
+          <section class="section">
+            <div class="section-heading">
+              <h2 class="section-title">Кто кому должен</h2>
 
-            <p class="hint">
-              Положительный баланс — семье должны вернуть деньги.
-              Отрицательный — семье нужно доплатить.
-            </p>
+              {detail.transfers.length > 0 && (
+                <span class="badge badge-muted">
+                  {detail.transfers.length}
+                </span>
+              )}
+            </div>
 
-            {detail.members.length === 0 ? (
-              <p class="muted">В поездке нет семей.</p>
+            {detail.transfers.length > 0 ? (
+              <div class="list">
+                {detail.transfers.map((transfer, index) => {
+                  const involvesMe =
+                    detail.viewer_member_id !== null &&
+                    (transfer.from_member_id === detail.viewer_member_id ||
+                      transfer.to_member_id === detail.viewer_member_id);
+
+                  return (
+                    <button
+                      type="button"
+                      key={`${transfer.from_member_id}-${transfer.to_member_id}-${index}`}
+                      class={
+                        involvesMe
+                          ? "row transfer-row transfer-row-self"
+                          : "row transfer-row"
+                      }
+                      aria-label={
+                        `${transfer.from_name} переводит ` +
+                        `${transfer.to_name} ` +
+                        `${formatRubles(transfer.amount_kopecks)}. ` +
+                        "Копировать сумму"
+                      }
+                      onClick={() => void copyTransfer(transfer.amount_kopecks)}
+                    >
+                      <span class="transfer-names">
+                        <span>{transfer.from_name}</span>
+
+                        <span class="transfer-to">
+                          <span class="transfer-arrow" aria-hidden="true">
+                            →
+                          </span>
+
+                          <span>{transfer.to_name}</span>
+                        </span>
+                      </span>
+
+                      <span class="row-right">
+                        <span class="transfer-amount">
+                          {formatRubles(transfer.amount_kopecks)}
+                        </span>
+
+                        <span class="copy-cue">
+                          <svg
+                            width="13"
+                            height="13"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-width="2"
+                            stroke-linecap="round"
+                            stroke-linejoin="round"
+                            aria-hidden="true"
+                          >
+                            <rect
+                              x="9"
+                              y="9"
+                              width="11"
+                              height="11"
+                              rx="2"
+                            />
+                            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+                          </svg>
+                          Копировать
+                        </span>
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
             ) : (
+              <div class="card">
+                <p class="hint">Все рассчитались. Переводы не нужны.</p>
+              </div>
+            )}
+          </section>
+
+          <section class="section">
+            <div class="section-heading">
+              <h2 class="section-title">Балансы семей</h2>
+            </div>
+
+            {detail.members.length > 0 ? (
               <div class="list">
                 {detail.members.map((member) => (
                   <div key={member.id} class="row">
                     <div class="row-main">
-                      <div class="row-title">{member.display_name}</div>
-                      <div class="row-subtitle">
-                        Оплачено {formatRubles(member.paid_kopecks)}
+                      <div class="row-title">
+                        <span>{member.display_name}</span>
+                        {member.id === detail.viewer_member_id && (
+                          <span class="badge badge-info badge-xs">вы</span>
+                        )}
                       </div>
-                      <div class="row-subtitle">
+
+                      <div class="row-meta">
                         Доля {formatRubles(member.share_kopecks)}
                       </div>
                     </div>
 
-                    <div class="row-end">
-                      <strong class={balanceClass(member.balance_kopecks)}>
-                        {formatRubles(member.balance_kopecks, { signed: true })}
-                      </strong>
+                    <div class="row-right">
+                      <span class={balanceClass(member.balance_kopecks)}>
+                        {formatBalance(member.balance_kopecks)}
+                      </span>
+
+                      <span class="row-meta">
+                        {member.balance_kopecks > 0
+                          ? "к получению"
+                          : member.balance_kopecks < 0
+                            ? "к оплате"
+                            : "в нуле"}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div class="card">
+                <p class="hint">В поездке нет семей.</p>
+              </div>
+            )}
+          </section>
+
+          <section class="section">
+            <div class="section-heading">
+              <h2 class="section-title">Траты</h2>
+              <span class="badge badge-muted">{detail.expenses.length}</span>
+            </div>
+
+            {groupedByDay.length === 0 ? (
+              <div class="card">
+                <p class="hint">В этой поездке нет трат.</p>
+              </div>
+            ) : (
+              <div class="expense-days">
+                {groupedByDay.map((group) => (
+                  <div class="expense-day-group" key={group.key}>
+                    <div class="expense-group-header">
+                      <h3 class="expense-group-title">{group.label}</h3>
+                      <span class="expense-group-total">
+                        {formatRubles(group.totalKopecks)}
+                      </span>
+                    </div>
+
+                    <div class="cards-list">
+                      {group.items.map((expense) => (
+                        <ArchivedExpense
+                          key={expense.id}
+                          groupId={groupId}
+                          expense={expense}
+                          detail={detail}
+                          memberNames={memberNames}
+                          payerUserId={memberUserIds.get(
+                            expense.payer_member_id,
+                          )}
+                          expanded={expandedId === expense.id}
+                          onToggle={() =>
+                            setExpandedId((prev) =>
+                              prev === expense.id ? null : expense.id,
+                            )
+                          }
+                          onOpenReceipt={() => setReceiptExpense(expense)}
+                          onToast={onToast}
+                        />
+                      ))}
                     </div>
                   </div>
                 ))}
               </div>
             )}
-          </div>
+          </section>
 
-          <div class="section stack">
-            <div class="section-heading">
-              <h2 class="section-title">Траты</h2>
-              <span class="muted">{expenses.length}</span>
-            </div>
-
-            {expenses.length === 0 ? (
-              <div class="card empty-state">
-                <h3>Трат нет</h3>
-                <p>В этой поездке не зарегистрированы расходы.</p>
-              </div>
-            ) : (
-              <>
-                <p class="hint">
-                  Нажмите на трату, чтобы посмотреть распределение и чек.
-                </p>
-
-                {expenses.map((expense) => (
-                  <ArchivedExpense
-                    key={expense.id}
-                    groupId={groupId}
-                    expense={expense}
-                    detail={detail}
-                    onToast={onToast}
-                  />
-                ))}
-              </>
-            )}
-          </div>
-
-          <button
-            type="button"
-            class="btn btn-secondary btn-block"
-            onClick={onBack}
-          >
-            ← К списку поездок
-          </button>
+          {receiptExpense && (
+            <Receipt
+              groupId={groupId}
+              tripId={detail.trip.id}
+              expenseId={receiptExpense.id}
+              description={receiptExpense.description}
+              onClose={() => setReceiptExpense(null)}
+            />
+          )}
         </>
       )}
-    </section>
+    </main>
   );
 }
 
@@ -858,7 +1073,9 @@ function ArchiveContent({
   useEffect(() => {
     if (
       selectedId !== null &&
-      !closedTrips.some((trip) => trip.id === selectedId && trip.status === "closed")
+      !closedTrips.some(
+        (trip) => trip.id === selectedId && trip.status === "closed",
+      )
     ) {
       setSelectedId(null);
     }
@@ -874,18 +1091,21 @@ function ArchiveContent({
         busy={busy}
         activeTripName={activeTripName}
         onReopenTrip={onReopenTrip}
-        onBack={() => setSelectedId(null)}
+        onBack={() => {
+          setSelectedId(null);
+          window.scrollTo(0, 0);
+        }}
         onToast={onToast}
       />
     );
   }
 
   return (
-    <section class="screen">
+    <main class="screen">
       <header class="screen-header">
         <div>
           <h1 class="page-title">Архив</h1>
-          <p class="page-subtitle">Завершённые поездки и итоговые расчёты</p>
+          <p class="page-subtitle">Завершённые поездки</p>
         </div>
       </header>
 
@@ -898,30 +1118,41 @@ function ArchiveContent({
           </p>
         </div>
       ) : (
-        <div class="card">
-          <div class="list">
-            {trips.map((trip) => (
-              <button
-                key={trip.id}
-                type="button"
-                class="row full-width"
-                onClick={() => {
-                  hapticImpact();
-                  setSelectedId(trip.id);
-                }}
-              >
-                <div class="row-main">
-                  <div class="row-title">{trip.name}</div>
-                  <div class="row-subtitle">{tripDates(trip)}</div>
-                  <div class="row-meta">{trip.timezone}</div>
-                </div>
+        <div class="list">
+          {trips.map((trip) => (
+            <button
+              key={trip.id}
+              type="button"
+              class="row"
+              onClick={() => {
+                hapticImpact();
+                setSelectedId(trip.id);
+                window.scrollTo(0, 0);
+              }}
+            >
+              <span class="row-main">
+                <span class="row-title">{trip.name}</span>
+                <span class="row-subtitle">{tripDateRange(trip)}</span>
+              </span>
 
-                <span class="row-chevron" aria-hidden="true">›</span>
-              </button>
-            ))}
-          </div>
+              <span class="row-chevron" aria-hidden="true">
+                <svg
+                  width="18"
+                  height="18"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                >
+                  <path d="m9 6 6 6-6 6" />
+                </svg>
+              </span>
+            </button>
+          ))}
         </div>
       )}
-    </section>
+    </main>
   );
 }

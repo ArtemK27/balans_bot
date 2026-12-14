@@ -545,7 +545,8 @@ a:focus-visible,
   font-weight: 650;
   line-height: 1.25;
   text-align: center;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: break-word;
   cursor: pointer;
   transition:
     background-color var(--transition),
@@ -619,17 +620,21 @@ button.ghost {
 }
 
 .btn-sm {
+  flex-shrink: 0;
   min-height: 36px;
   padding: 7px 12px;
   font-size: 13.5px;
   border-radius: 10px;
+  white-space: nowrap;
 }
 
 .btn-xs {
+  flex-shrink: 0;
   min-height: 30px;
   padding: 4px 10px;
   font-size: 12.5px;
   border-radius: 8px;
+  white-space: nowrap;
 }
 
 .btn-link.btn-sm {
@@ -671,6 +676,15 @@ button.ghost {
 .button-row > * {
   flex: 1 1 120px;
   min-width: 0;
+}
+
+.alert .button-row > *,
+.alert-warn .button-row > *,
+.alert-info .button-row > *,
+.alert-error .button-row > *,
+.alert-success .button-row > * {
+  flex: 1 0 auto;
+  max-width: 100%;
 }
 
 /* Карточки и сводка поездки. */
@@ -789,6 +803,31 @@ button.ghost {
   font-size: 18px;
   font-weight: 700;
   letter-spacing: -0.02em;
+}
+
+.hero-dates {
+  margin-top: 2px;
+  color: var(--hint);
+  font-size: 12.5px;
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+}
+
+.archive-back-btn {
+  align-self: flex-start;
+  min-height: 28px;
+  padding: 2px 4px 2px 0;
+  margin-bottom: -10px;
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.archive-hero-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 2px;
 }
 
 .hero-label {
