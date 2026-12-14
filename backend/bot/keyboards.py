@@ -40,21 +40,32 @@ def mini_app_keyboard(
     )
 
 
-def end_trip_confirm_keyboard(trip_id: int, initiator_user_id: int) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
-            [
-                InlineKeyboardButton(
-                    text="Завершить поездку",
-                    callback_data=f"end_ok:{trip_id}:{initiator_user_id}",
-                ),
-                InlineKeyboardButton(
-                    text="Отмена",
-                    callback_data=f"end_cancel:{initiator_user_id}",
-                ),
-            ]
+def end_trip_confirm_keyboard(
+    trip_id: int,
+    initiator_user_id: int,
+    *,
+    confirm_text: str = "Завершить поездку",
+    force_close: bool = False,
+    mini_app_url: str | None = None,
+    mini_app_text: str = "Открыть Mini App",
+) -> InlineKeyboardMarkup:
+    rows: list[list[InlineKeyboardButton]] = []
+    if mini_app_url:
+        rows.append([InlineKeyboardButton(text=mini_app_text, url=mini_app_url)])
+    callback_prefix = "end_force" if force_close else "end_ok"
+    rows.append(
+        [
+            InlineKeyboardButton(
+                text=confirm_text,
+                callback_data=f"{callback_prefix}:{trip_id}:{initiator_user_id}",
+            ),
+            InlineKeyboardButton(
+                text="Отмена",
+                callback_data=f"end_cancel:{initiator_user_id}",
+            ),
         ]
     )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def leave_trip_confirm_keyboard(trip_id: int, user_id: int) -> InlineKeyboardMarkup:

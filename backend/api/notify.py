@@ -23,7 +23,9 @@ from weakref import WeakValueDictionary
 from aiogram import Bot
 from aiogram.enums import ParseMode
 from aiogram.exceptions import TelegramAPIError
+from aiogram.types import InlineKeyboardMarkup
 
+from backend.bot.keyboards import mini_app_keyboard
 from backend.bot.router import format_status_text
 from backend.calc import TripCalculation, format_persons, format_rubles
 from backend.repository import ExpenseRow, Trip, TripSnapshot
@@ -75,12 +77,29 @@ def _format_batch_text(batch: _Batch, entries: list[str]) -> str:
     return f"{header}\n{bullets}"
 
 
+def format_days_ru(days: int) -> str:
+    """Format an integer day count with Russian pluralization (1 день, 2 дня, 5 дней)."""
+    n = abs(days)
+    mod100 = n % 100
+    mod10 = n % 10
+    if 11 <= mod100 <= 14:
+        word = "дней"
+    elif mod10 == 1:
+        word = "день"
+    elif 2 <= mod10 <= 4:
+        word = "дня"
+    else:
+        word = "дней"
+    return f"{days} {word}"
+
+
 async def _send_safe(
     bot: Bot | None,
     chat_id: int,
     text: str,
     *,
     silent: bool,
+    reply_markup: InlineKeyboardMarkup | None = None,
 ) -> int | None:
     if bot is None:
         return None
@@ -90,6 +109,7 @@ async def _send_safe(
             text=text,
             parse_mode=ParseMode.HTML,
             disable_notification=silent,
+            reply_markup=reply_markup,
         )
         return getattr(msg, "message_id", None)
     except TelegramAPIError as exc:
@@ -103,12 +123,19 @@ async def _send_standalone(
     text: str,
     *,
     silent: bool,
-) -> None:
+    reply_markup: InlineKeyboardMarkup | None = None,
+) -> int | None:
     if bot is None:
-        return
+        return None
     async with _chat_lock(chat_id):
         _batches.pop(chat_id, None)
-        await _send_safe(bot, chat_id, text, silent=silent)
+        return await _send_safe(
+            bot,
+            chat_id,
+            text,
+            silent=silent,
+            reply_markup=reply_markup,
+        )
 
 
 async def _send_or_coalesce(
@@ -191,17 +218,19 @@ async def notify_expense_created(
 ) -> None:
     amt = html.escape(format_rubles(expense.amount_kopecks, nbsp=True))
     desc = html.escape(expense.description)
+    review_suffix = " · <i>требует уточнения</i>" if expense.needs_review else ""
+    review_bullet = " (уточнить)" if expense.needs_review else ""
     if actor_user_id != payer_user_id:
         header = (
             f"<b>{html.escape(actor_name)}</b> внёс(ла) за "
             f"<b>{html.escape(payer_name)}</b>: <b>{amt}</b>"
         )
         bullet = (
-            f"добавил(а) «{desc}» за {html.escape(payer_name)}: <b>{amt}</b>"
+            f"добавил(а) «{desc}» за {html.escape(payer_name)}: <b>{amt}</b>{review_bullet}"
         )
     else:
         header = f"<b>{html.escape(payer_name)}</b> добавил(а) трату: <b>{amt}</b>"
-        bullet = f"добавил(а) «{desc}»: <b>{amt}</b>"
+        bullet = f"добавил(а) «{desc}»: <b>{amt}</b>{review_bullet}"
 
     await _send_or_coalesce(
         bot,
@@ -211,7 +240,7 @@ async def notify_expense_created(
         actor_name=actor_name,
         silent=True,
         is_foreign_admin=False,
-        single_text=f"{header}\n{desc}",
+        single_text=f"{header}\n{desc}{review_suffix}",
         bullet_entry=bullet,
     )
 
@@ -243,6 +272,10 @@ async def notify_expense_updated(
         )
     if old_expense.split_mode != new_expense.split_mode or old_expense.shares != new_expense.shares:
         changes.append("изменено распределение")
+    if old_expense.needs_review != new_expense.needs_review:
+        changes.append(
+            "помечена к уточнению" if new_expense.needs_review else "уточнение снято"
+        )
 
     diff_text = "; ".join(changes) if changes else "обновлены параметры"
     prefix = "Админ " if is_foreign_admin_edit else ""
@@ -334,6 +367,54 @@ async def notify_trip_closed(
         + format_status_text(snapshot, calc)
     )
     await _send_standalone(bot, chat_id, text, silent=False)
+
+
+async def notify_trip_reopened(
+    bot: Bot | None,
+    chat_id: int,
+    *,
+    actor_name: str,
+    trip: Trip,
+) -> None:
+    text = (
+        f"<b>{html.escape(actor_name)}</b> вернул(а) поездку "
+        f"<b>«{html.escape(trip.name)}»</b> из архива в активные."
+    )
+    await _send_standalone(bot, chat_id, text, silent=False)
+
+
+async def notify_inactivity_reminder(
+    bot: Bot | None,
+    *,
+    chat_id: int,
+    group_id: int,
+    trip_name: str,
+    idle_days: int,
+    needs_review_count: int,
+    bot_username: str,
+    mini_app_short_name: str,
+) -> bool:
+    lines = [
+        f"Поездка <b>«{html.escape(trip_name)}»</b> без новых трат уже {format_days_ru(idle_days)}."
+    ]
+    if needs_review_count > 0:
+        lines.append(f"Трат с пометкой «Уточнить»: <b>{needs_review_count}</b>.")
+    lines.append(
+        "Если поездка уже закончилась, её можно завершить в Mini App или командой /end."
+    )
+    kb = mini_app_keyboard(
+        bot_username=bot_username,
+        short_name=mini_app_short_name,
+        group_id=group_id,
+    )
+    msg_id = await _send_standalone(
+        bot,
+        chat_id,
+        "\n".join(lines),
+        silent=True,
+        reply_markup=kb,
+    )
+    return msg_id is not None
 
 
 def format_member_join_notice(display_name: str, persons_x100: int, start_mode: str) -> str:

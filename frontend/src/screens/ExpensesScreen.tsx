@@ -27,6 +27,8 @@ interface ExpensesScreenProps {
   tripDetail: TripDetailResponse;
   initialExpenseId: number | null;
   onConsumeInitialExpense: () => void;
+  reviewOnly: boolean;
+  onReviewOnlyChange: (value: boolean) => void;
   onAddExpense: () => void;
   onEditExpense: (expense: ExpenseDTO) => void;
   onDeleteExpense: (expense: ExpenseDTO) => Promise<void>;
@@ -235,6 +237,8 @@ export function ExpensesScreen(props: ExpensesScreenProps) {
     tripDetail,
     initialExpenseId,
     onConsumeInitialExpense,
+    reviewOnly,
+    onReviewOnlyChange,
     onToast,
   } = props;
 
@@ -259,12 +263,28 @@ export function ExpensesScreen(props: ExpensesScreenProps) {
     [members],
   );
 
+  const reviewCount = useMemo(
+    () =>
+      expenses.reduce(
+        (count, expense) => count + (expense.needs_review ? 1 : 0),
+        0,
+      ),
+    [expenses],
+  );
+
+  useEffect(() => {
+    if (reviewOnly && reviewCount === 0) {
+      onReviewOnlyChange(false);
+    }
+  }, [reviewOnly, reviewCount, onReviewOnlyChange]);
+
   const filtered = useMemo(() => {
     const text = query.trim().toLowerCase();
 
     return expenses
       .filter(
         (expense) =>
+          (!reviewOnly || expense.needs_review) &&
           (payer === null || expense.payer_member_id === payer) &&
           expense.description.toLowerCase().includes(text),
       )
@@ -273,7 +293,7 @@ export function ExpensesScreen(props: ExpensesScreenProps) {
           b.spent_at - a.spent_at ||
           b.id - a.id,
       );
-  }, [expenses, payer, query]);
+  }, [expenses, payer, query, reviewOnly]);
 
   const filteredTotal = useMemo(
     () =>
@@ -334,10 +354,12 @@ export function ExpensesScreen(props: ExpensesScreenProps) {
     if (
       expanded !== initialExpenseId ||
       query ||
-      payer !== null
+      payer !== null ||
+      reviewOnly
     ) {
       setQuery("");
       setPayer(null);
+      onReviewOnlyChange(false);
       setExpanded(initialExpenseId);
       setConfirm(null);
       return;
@@ -355,6 +377,8 @@ export function ExpensesScreen(props: ExpensesScreenProps) {
     expanded,
     query,
     payer,
+    reviewOnly,
+    onReviewOnlyChange,
     onConsumeInitialExpense,
     onToast,
   ]);
@@ -366,12 +390,16 @@ export function ExpensesScreen(props: ExpensesScreenProps) {
 
   function selectPayer(id: number | null): void {
     setPayer(id);
+    if (id === null) {
+      onReviewOnlyChange(false);
+    }
     toggle(null);
   }
 
   function resetFilters(): void {
     setQuery("");
     setPayer(null);
+    onReviewOnlyChange(false);
     toggle(null);
   }
 
@@ -484,16 +512,30 @@ export function ExpensesScreen(props: ExpensesScreenProps) {
         <div
           class="chips-scroll"
           role="group"
-          aria-label="Плательщик"
+          aria-label="Фильтры трат"
         >
           <button
             type="button"
             class="chip"
-            aria-pressed={payer === null}
+            aria-pressed={payer === null && !reviewOnly}
             onClick={() => selectPayer(null)}
           >
             Все
           </button>
+
+          {reviewCount > 0 && (
+            <button
+              type="button"
+              class="chip chip-warn"
+              aria-pressed={reviewOnly}
+              onClick={() => {
+                onReviewOnlyChange(!reviewOnly);
+                toggle(null);
+              }}
+            >
+              Уточнить ({reviewCount})
+            </button>
+          )}
 
           {members.map((member) => (
             <button
@@ -508,7 +550,7 @@ export function ExpensesScreen(props: ExpensesScreenProps) {
           ))}
         </div>
 
-        {(query.trim() || payer !== null) && (
+        {(query.trim() || payer !== null || reviewOnly) && (
           <div class="section-heading">
             <span class="hint text-small" role="status">
               Найдено {filtered.length} из {expenses.length}
@@ -618,6 +660,12 @@ export function ExpensesScreen(props: ExpensesScreenProps) {
                                 )}
                               </span>
                             </span>
+
+                            {expense.needs_review && (
+                              <span class="badge badge-warn badge-xs">
+                                Уточнить
+                              </span>
+                            )}
 
                             {expense.split_mode !== "by_family_auto" && (
                               <span class="badge badge-info badge-xs">

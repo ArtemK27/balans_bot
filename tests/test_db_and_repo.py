@@ -31,7 +31,11 @@ async def test_wal_pragmas_and_idempotent_migrations(db: Database) -> None:
 
         cur = await conn.execute("SELECT version FROM schema_migrations ORDER BY version;")
         versions = [r["version"] for r in await cur.fetchall()]
-        assert versions == ["001_init.sql", "002_hardening.sql"]
+        assert versions == [
+            "001_init.sql",
+            "002_hardening.sql",
+            "003_review_and_inactivity.sql",
+        ]
 
     async with db.write_transaction() as conn:
         cur = await conn.execute("PRAGMA synchronous;")

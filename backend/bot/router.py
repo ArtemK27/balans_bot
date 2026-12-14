@@ -18,6 +18,7 @@ from aiogram.types import BufferedInputFile, CallbackQuery, Message, ReactionTyp
 
 from backend.backup import BackupService
 from backend.bot.keyboards import (
+    build_direct_link,
     end_trip_confirm_keyboard,
     join_timing_keyboard,
     leave_trip_confirm_keyboard,
@@ -50,6 +51,72 @@ _ADD_CMD_RE = re.compile(
     r"^/(?:a|а)(?:@([a-zA-Z0-9_]+))?(?:\s+([\s\S]*))?$",
     re.IGNORECASE,
 )
+_TRAILING_QUESTION_RE = re.compile(r"\s*\?+$")
+
+
+_END_REVIEW_PREVIEW_MAX_LEN = 120
+
+
+def _truncate_preview(text: str, max_len: int = _END_REVIEW_PREVIEW_MAX_LEN) -> str:
+    single_line = " ".join(text.split())
+    if len(single_line) <= max_len:
+        return single_line
+    return single_line[: max_len - 1].rstrip() + "…"
+
+
+def _format_end_prompt(
+    ctx: BotContext,
+    group_id: int,
+    snapshot: TripSnapshot,
+    calc: TripCalculation,
+    initiator_user_id: int,
+) -> tuple[str, object]:
+    active = snapshot.trip
+    review_expenses = [e for e in snapshot.expenses if e.needs_review]
+    lines = [
+        f"Завершить поездку <b>«{html.escape(active.name)}»</b>?",
+        f"Трат: {len(snapshot.expenses)}, всего: {html.escape(format_rubles(calc.total_kopecks))}.",
+    ]
+    if review_expenses:
+        lines.append(f"\n⚠️ <b>Трат с пометкой «Уточнить»: {len(review_expenses)}</b>")
+        for exp in review_expenses[:5]:
+            lines.append(
+                f"• {html.escape(_truncate_preview(exp.description))} — "
+                f"{html.escape(format_rubles(exp.amount_kopecks))}"
+            )
+        if len(review_expenses) > 5:
+            lines.append(f"• …и ещё {len(review_expenses) - 5}")
+        lines.append("Рекомендуется сначала разобрать их в Mini App.")
+
+    lines.append("\nПосле закрытия поездка перейдёт в режим чтения (архив).")
+
+    mini_app_url = (
+        build_direct_link(
+            ctx.bot_username,
+            ctx.settings.mini_app_short_name,
+            group_id,
+        )
+        if review_expenses
+        else None
+    )
+    kb = end_trip_confirm_keyboard(
+        active.id,
+        initiator_user_id,
+        confirm_text="Всё равно завершить" if review_expenses else "Завершить поездку",
+        force_close=bool(review_expenses),
+        mini_app_url=mini_app_url,
+        mini_app_text="Разобрать в Mini App",
+    )
+    return "\n".join(lines), kb
+
+
+def _parse_description_review(raw_description: str) -> tuple[str, bool]:
+    """Extract trailing '?' review marker while preserving the note text."""
+    text = raw_description.strip()
+    if not text.endswith("?"):
+        return text, False
+    cleaned = _TRAILING_QUESTION_RE.sub("", text).strip()
+    return (cleaned if cleaned else text), True
 
 
 class StartTripStates(StatesGroup):
@@ -150,6 +217,9 @@ def format_status_text(snapshot: TripSnapshot, calc: TripCalculation) -> str:
             f"(трат: {len(snapshot.expenses)})"
         ),
     ]
+    review_count = sum(1 for e in snapshot.expenses if e.needs_review)
+    if trip.status == "active" and review_count > 0:
+        lines.append(f"Требуют уточнения: <b>{review_count}</b>")
 
     if not snapshot.members:
         lines.append("\nУчастников пока нет. Присоединяйтесь командой /join &lt;доля&gt;.")
@@ -233,7 +303,7 @@ def build_router(ctx: BotContext) -> Router:
             "/join &lt;доля&gt; — присоединиться (например, <code>/join 2</code> или <code>/join 2.5</code>)\n"
             "/leave — выйти из поездки\n"
             "/a &lt;сумма&gt; &lt;описание&gt; — добавить трату (работают <code>/а</code>, <code>1200+350</code>, "
-            "<code>5664,50</code>, <code>5664р</code> и подпись к фото чека)\n"
+            "<code>5664,50</code>, <code>5664р</code>, подпись к фото чека и <code>?</code> в конце для пометки «Уточнить» 👀)\n"
             "/status — текущие балансы и кто кому должен\n"
             "/balans — подробный HTML-отчёт\n"
             "/app — открыть Mini App"
@@ -405,21 +475,23 @@ def build_router(ctx: BotContext) -> Router:
             return
 
         snapshot, calc = await ctx.repo.calculate_trip_by_id(active.id)
+        prompt_text, prompt_kb = _format_end_prompt(
+            ctx, group.id, snapshot, calc, message.from_user.id
+        )
         await message.answer(
-            f"Завершить поездку <b>«{html.escape(active.name)}»</b>?\n"
-            f"Трат: {len(snapshot.expenses)}, всего: {html.escape(format_rubles(calc.total_kopecks))}.\n"
-            "После закрытия поездка перейдёт в режим чтения (архив).",
+            prompt_text,
             parse_mode=ParseMode.HTML,
-            reply_markup=end_trip_confirm_keyboard(active.id, message.from_user.id),
+            reply_markup=prompt_kb,
         )
 
-    @router.callback_query(F.data.startswith("end_ok:"))
+    @router.callback_query(F.data.startswith(("end_ok:", "end_force:")))
     async def cb_end_ok(callback: CallbackQuery, bot: Bot) -> None:
         if callback.message is None or callback.data is None:
             return
         parts = callback.data.split(":")
+        action = parts[0] if len(parts) == 3 else None
         trip_id = _parse_int(parts[1]) if len(parts) == 3 else None
-        if trip_id is None:
+        if action not in ("end_ok", "end_force") or trip_id is None:
             await callback.answer("Некорректные данные кнопки.", show_alert=True)
             return
 
@@ -438,7 +510,22 @@ def build_router(ctx: BotContext) -> Router:
             return
 
         try:
-            closed = await ctx.repo.close_trip(trip_id)
+            closed = await ctx.repo.close_trip(trip_id, force=(action == "end_force"))
+        except ConflictError:
+            snapshot, calc = await ctx.repo.calculate_trip_by_id(trip_id)
+            prompt_text, prompt_kb = _format_end_prompt(
+                ctx, group.id, snapshot, calc, callback.from_user.id
+            )
+            await callback.message.edit_text(
+                prompt_text,
+                parse_mode=ParseMode.HTML,
+                reply_markup=prompt_kb,
+            )
+            await callback.answer(
+                "Появились траты с пометкой «Уточнить». Подтвердите закрытие повторно.",
+                show_alert=True,
+            )
+            return
         except (NotFoundError, DomainValidationError) as exc:
             await callback.answer(str(exc), show_alert=True)
             return
@@ -794,7 +881,8 @@ def build_router(ctx: BotContext) -> Router:
             )
             return
 
-        amount_token, description = parts[0], parts[1].strip()
+        amount_token = parts[0]
+        description, needs_review = _parse_description_review(parts[1])
         try:
             amount_kopecks = parse_amount_kopecks(amount_token)
         except ParseError as exc:
@@ -836,17 +924,19 @@ def build_router(ctx: BotContext) -> Router:
                 source_message_id=message.message_id,
                 source_chat_id=message.chat.id,
                 receipt_photo_file_id=photo_file_id,
+                needs_review=needs_review,
             )
         except DomainValidationError as exc:
             await message.reply(f"Не удалось сохранить трату: {exc}")
             return
 
         # Telegram reaction MUST NOT roll back the saved DB transaction.
+        reaction_emoji = "👀" if needs_review else "👍"
         try:
             await bot.set_message_reaction(
                 chat_id=message.chat.id,
                 message_id=message.message_id,
-                reaction=[ReactionTypeEmoji(emoji="👍")],
+                reaction=[ReactionTypeEmoji(emoji=reaction_emoji)],
             )
         except TelegramAPIError as exc:
             logger.warning(

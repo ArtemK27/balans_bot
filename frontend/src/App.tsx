@@ -7,6 +7,7 @@ import {
   getBootstrap,
   getTripDetail,
   joinTrip,
+  reopenTrip,
 } from "./api";
 
 import {
@@ -146,6 +147,7 @@ function GroupApp({ groupId, expenseId }: GroupAppProps) {
   const [attempt, setAttempt] = useState(0);
 
   const [initialExpenseId, setInitialExpenseId] = useState(expenseId);
+  const [reviewFilter, setReviewFilter] = useState(false);
 
   const [tab, setTab] = useState<Tab>(
     expenseId === null ? "overview" : "expenses",
@@ -218,6 +220,7 @@ function GroupApp({ groupId, expenseId }: GroupAppProps) {
 
       if (!detail) {
         setInitialExpenseId(null);
+        setReviewFilter(false);
         setTab("overview");
       }
     } catch (cause: unknown) {
@@ -311,6 +314,7 @@ function GroupApp({ groupId, expenseId }: GroupAppProps) {
       closeForm();
       closeSettings();
       setInitialExpenseId(null);
+      setReviewFilter(false);
       setTab("archive");
     }
 
@@ -320,6 +324,7 @@ function GroupApp({ groupId, expenseId }: GroupAppProps) {
   async function mutate(
     action: () => Promise<TripDetailResponse>,
     message: string,
+    after?: () => void,
   ): Promise<void> {
     if (mutationLock.current) {
       return;
@@ -331,6 +336,7 @@ function GroupApp({ groupId, expenseId }: GroupAppProps) {
     try {
       const updated = await action();
       applyTrip(updated, message);
+      after?.();
     } catch (cause: unknown) {
       const needsRefresh =
         cause instanceof ApiError &&
@@ -488,6 +494,18 @@ function GroupApp({ groupId, expenseId }: GroupAppProps) {
     window.scrollTo(0, 0);
   }
 
+  function openReviewExpenses(): void {
+    if (mutationLock.current || !detail) {
+      return;
+    }
+
+    setSettingsOpen(false);
+    setInitialExpenseId(null);
+    setReviewFilter(true);
+    setTab("expenses");
+    window.scrollTo(0, 0);
+  }
+
   function navigate(next: Tab): void {
     if (mutationLock.current) {
       return;
@@ -528,6 +546,8 @@ function GroupApp({ groupId, expenseId }: GroupAppProps) {
           onTripClosed={(updated) => {
             applyTrip(updated, "Поездка закрыта");
           }}
+          onReloadTrip={reloadTrip}
+          onReviewExpenses={openReviewExpenses}
           onClose={closeSettings}
           onBusyChange={setSettingsBusy}
           onToast={notify}
@@ -548,6 +568,19 @@ function GroupApp({ groupId, expenseId }: GroupAppProps) {
         <ArchiveScreen
           groupId={groupId}
           closedTrips={closedTrips}
+          isAdmin={bootstrap.viewer.is_admin}
+          busy={busy}
+          activeTripName={detail?.trip.name ?? null}
+          onReopenTrip={(tripId) =>
+            mutate(
+              () => reopenTrip(groupId, tripId),
+              "Поездка возвращена в активные",
+              () => {
+                setTab("overview");
+                window.scrollTo(0, 0);
+              },
+            )
+          }
           onToast={notify}
         />
       ) : tab === "expenses" && detail ? (
@@ -557,6 +590,8 @@ function GroupApp({ groupId, expenseId }: GroupAppProps) {
           tripDetail={detail}
           initialExpenseId={initialExpenseId}
           onConsumeInitialExpense={consumeInitialExpense}
+          reviewOnly={reviewFilter}
+          onReviewOnlyChange={setReviewFilter}
           onAddExpense={openAddExpense}
           onEditExpense={openEditExpense}
           onDeleteExpense={(expense) =>
@@ -581,6 +616,7 @@ function GroupApp({ groupId, expenseId }: GroupAppProps) {
           busy={busy}
           onOpenAddExpense={openAddExpense}
           onOpenSettings={openSettings}
+          onOpenReviewExpenses={openReviewExpenses}
           onNavigateTab={navigate}
           onToast={notify}
           onJoinTrip={(request) =>

@@ -586,6 +586,12 @@ button.danger {
   background: var(--negative-soft);
 }
 
+.btn-warn-soft {
+  color: var(--warning);
+  background: var(--warning-soft);
+  background: color-mix(in srgb, var(--warning) 18%, transparent);
+}
+
 .btn-ghost,
 button.ghost {
   color: var(--accent);
@@ -998,6 +1004,88 @@ button.chip,
   color: var(--accent);
   background: var(--accent-soft);
   font-weight: 650;
+}
+
+.chip-warn {
+  color: var(--warning);
+  background: var(--warning-soft);
+}
+
+.chip-warn[aria-pressed="true"] {
+  border-color: var(--warning);
+  color: var(--warning);
+  background: var(--warning-soft);
+}
+
+.review-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  min-height: 44px;
+  padding: 11px 14px;
+  border: 1px solid var(--warning-soft);
+  border-color: color-mix(in srgb, var(--warning) 26%, transparent);
+  border-radius: 14px;
+  color: var(--warning);
+  background: var(--warning-soft);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.3;
+  text-align: left;
+}
+
+.review-banner-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.review-banner-count {
+  font-variant-numeric: tabular-nums;
+}
+
+.review-banner-arrow {
+  flex-shrink: 0;
+  opacity: 0.85;
+}
+
+.review-summary-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 13px;
+  color: var(--text);
+}
+
+.review-summary-item {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.review-summary-item > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.review-summary-item > strong {
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+
+.review-summary-more {
+  color: var(--warning);
+  font-size: 12.5px;
 }
 
 /* Списки, траты, балансы и переводы. */
@@ -1829,6 +1917,78 @@ legend {
 .choice-row > span {
   flex: 1 1 auto;
   min-width: 0;
+}
+
+.toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 44px;
+  cursor: pointer;
+}
+
+.toggle-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.toggle-label {
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.toggle-hint {
+  color: var(--hint);
+  font-size: 12.5px;
+  line-height: 1.35;
+}
+
+input[type="checkbox"].switch-input {
+  position: relative;
+  flex: 0 0 46px;
+  width: 46px;
+  min-width: 46px;
+  height: 26px;
+  min-height: 26px;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--surface-muted);
+  appearance: none;
+  -webkit-appearance: none;
+  cursor: pointer;
+  transition:
+    background-color var(--transition),
+    border-color var(--transition);
+}
+
+input[type="checkbox"].switch-input::after {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28);
+  content: "";
+  transition: transform var(--transition);
+}
+
+input[type="checkbox"].switch-input:checked {
+  border-color: transparent;
+  background: var(--warning);
+}
+
+input[type="checkbox"].switch-input:checked::after {
+  background: var(--bg);
+  transform: translateX(20px);
 }
 
 .input-wrap {
@@ -2669,6 +2829,7 @@ button .spinner {
   .chip,
   .modal-sheet,
   .bottom-nav,
+  .review-banner,
   .alert-warn,
   .alert-error {
     border: 1px solid CanvasText;

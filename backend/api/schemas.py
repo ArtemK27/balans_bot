@@ -33,6 +33,7 @@ class TripSummaryDTO(BaseModel):
     timezone: str
     start_at: int
     end_at: int | None
+    inactivity_reminder_days: int = 5
 
 
 class BootstrapResponse(BaseModel):
@@ -86,6 +87,7 @@ class ExpenseDTO(BaseModel):
     weights_x100: dict[int, int]
     has_receipt_photo: bool
     can_edit: bool
+    needs_review: bool = False
 
 
 class TransferDTO(BaseModel):
@@ -120,6 +122,7 @@ class CreateTripRequest(BaseModel):
 class UpdateTripRequest(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=120)
     timezone: str | None = None
+    inactivity_reminder_days: int | None = Field(default=None, ge=0, le=365)
 
 
 class JoinTripRequest(BaseModel):
@@ -154,6 +157,7 @@ class CreateExpenseRequest(BaseModel):
     split_mode: SplitMode = SplitMode.BY_FAMILY_AUTO
     shares: list[ExpenseShareInputDTO] = Field(default_factory=list)
     idempotency_key: str = Field(min_length=8, max_length=128)
+    needs_review: bool = False
 
 
 class UpdateExpenseRequest(BaseModel):
@@ -164,3 +168,4 @@ class UpdateExpenseRequest(BaseModel):
     spent_at: int = Field(ge=MIN_UNIX_TS, le=MAX_UNIX_TS)
     split_mode: SplitMode
     shares: list[ExpenseShareInputDTO] = Field(default_factory=list)
+    needs_review: bool | None = None

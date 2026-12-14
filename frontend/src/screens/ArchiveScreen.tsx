@@ -23,12 +23,20 @@ import {
 export interface ArchiveScreenProps {
   groupId: number;
   closedTrips: TripSummaryDTO[];
+  isAdmin: boolean;
+  busy: boolean;
+  activeTripName: string | null;
+  onReopenTrip: (tripId: number) => Promise<void>;
   onToast: (msg: string) => void;
 }
 
 interface ArchiveDetailProps {
   groupId: number;
   summary: TripSummaryDTO;
+  isAdmin: boolean;
+  busy: boolean;
+  activeTripName: string | null;
+  onReopenTrip: (tripId: number) => Promise<void>;
   onBack: () => void;
   onToast: (msg: string) => void;
 }
@@ -343,6 +351,11 @@ function ArchivedExpense({
             {expense.payer_name}
             {expense.has_receipt_photo ? " · Есть чек" : ""}
           </div>
+          {expense.needs_review && (
+            <div class="expense-subrow">
+              <span class="badge badge-warn badge-xs">Уточнить</span>
+            </div>
+          )}
           <div class="expense-date">
             {formatTimestamp(expense.spent_at, detail.trip.timezone)}
           </div>
@@ -445,6 +458,10 @@ function ArchivedExpense({
 function ArchiveDetail({
   groupId,
   summary,
+  isAdmin,
+  busy,
+  activeTripName,
+  onReopenTrip,
   onBack,
   onToast,
 }: ArchiveDetailProps) {
@@ -453,6 +470,7 @@ function ArchiveDetail({
   const [attempt, setAttempt] = useState(0);
   const [downloading, setDownloading] = useState(false);
   const [downloadError, setDownloadError] = useState("");
+  const [confirmReopen, setConfirmReopen] = useState(false);
 
   const downloadController = useRef<AbortController | null>(null);
   const mounted = useRef(true);
@@ -538,6 +556,15 @@ function ArchiveDetail({
     }
   }
 
+  async function handleReopen(): Promise<void> {
+    if (busy || !detail || activeTripName !== null) {
+      return;
+    }
+
+    setConfirmReopen(false);
+    await onReopenTrip(detail.trip.id);
+  }
+
   async function copyTransfer(amount: number): Promise<void> {
     const copied = await copyText(kopecksToInput(amount).replace(".", ","));
 
@@ -567,6 +594,7 @@ function ArchiveDetail({
       <button
         type="button"
         class="btn btn-ghost"
+        disabled={busy}
         onClick={onBack}
       >
         ← К списку поездок
@@ -624,7 +652,7 @@ function ArchiveDetail({
           <button
             type="button"
             class="btn btn-primary btn-block"
-            disabled={downloading}
+            disabled={downloading || busy}
             onClick={() => void download()}
           >
             {downloading ? "Загрузка отчёта…" : "Скачать balans.html"}
@@ -632,6 +660,57 @@ function ArchiveDetail({
 
           {downloadError && (
             <div class="alert-error" role="alert">{downloadError}</div>
+          )}
+
+          {isAdmin && (
+            <div class="stack-sm">
+              {confirmReopen ? (
+                <div class="alert-info stack-sm">
+                  <strong>Вернуть «{trip.name}» в активные?</strong>
+                  <p>
+                    Откроется добавление и редактирование трат, а участники
+                    получат уведомление в чат.
+                  </p>
+                  <div class="button-row">
+                    <button
+                      type="button"
+                      class="btn btn-secondary"
+                      disabled={busy}
+                      onClick={() => setConfirmReopen(false)}
+                    >
+                      Отмена
+                    </button>
+                    <button
+                      type="button"
+                      class="btn btn-primary"
+                      disabled={busy}
+                      onClick={() => void handleReopen()}
+                    >
+                      {busy ? "Возвращаем…" : "Да, вернуть"}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    class="btn btn-secondary btn-block"
+                    disabled={busy || downloading || activeTripName !== null}
+                    onClick={() => {
+                      setConfirmReopen(true);
+                      hapticImpact("medium");
+                    }}
+                  >
+                    {busy ? "Возвращаем…" : "Вернуть в активные"}
+                  </button>
+                  {activeTripName !== null && (
+                    <p class="hint">
+                      Чтобы вернуть поездку, сначала завершите активную «{activeTripName}».
+                    </p>
+                  )}
+                </>
+              )}
+            </div>
           )}
 
           <div class="card stack">
@@ -758,6 +837,10 @@ export function ArchiveScreen(props: ArchiveScreenProps) {
 function ArchiveContent({
   groupId,
   closedTrips,
+  isAdmin,
+  busy,
+  activeTripName,
+  onReopenTrip,
   onToast,
 }: ArchiveScreenProps) {
   const [selectedId, setSelectedId] = useState<number | null>(null);
@@ -787,6 +870,10 @@ function ArchiveContent({
         key={selected.id}
         groupId={groupId}
         summary={selected}
+        isAdmin={isAdmin}
+        busy={busy}
+        activeTripName={activeTripName}
+        onReopenTrip={onReopenTrip}
         onBack={() => setSelectedId(null)}
         onToast={onToast}
       />

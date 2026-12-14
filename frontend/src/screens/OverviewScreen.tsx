@@ -22,6 +22,7 @@ interface OverviewScreenProps {
   busy: boolean;
   onOpenAddExpense: () => void;
   onOpenSettings: () => void;
+  onOpenReviewExpenses: () => void;
   onJoinTrip: (req: JoinTripRequest) => Promise<void>;
   onCreateTrip: (req: CreateTripRequest) => Promise<void>;
   onToast: (msg: string) => void;
@@ -203,6 +204,10 @@ export function OverviewScreen(props: OverviewScreenProps) {
   );
 
   const hasExpenses = expenses.length > 0;
+  const reviewCount = expenses.reduce(
+    (count, expense) => count + (expense.needs_review ? 1 : 0),
+    0,
+  );
   const parsedPersons = parsePersonsX100(persons);
 
   return (
@@ -304,6 +309,52 @@ export function OverviewScreen(props: OverviewScreenProps) {
           </button>
         )}
       </section>
+
+      {reviewCount > 0 && (
+        <button
+          type="button"
+          class="review-banner"
+          disabled={busy}
+          onClick={props.onOpenReviewExpenses}
+        >
+          <span class="review-banner-main">
+            <svg
+              width="17"
+              height="17"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <circle cx="12" cy="12" r="9" />
+              <path d="M9.5 9.5a2.5 2.5 0 0 1 4.8.9c0 1.6-2.3 2-2.3 3.3" />
+              <path d="M12 17h.01" />
+            </svg>
+            <span>
+              Требуют уточнения ·{" "}
+              <span class="review-banner-count">{reviewCount}</span>
+            </span>
+          </span>
+
+          <svg
+            class="review-banner-arrow"
+            width="17"
+            height="17"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="m9 6 6 6-6 6" />
+          </svg>
+        </button>
+      )}
 
       {!active && (
         <form

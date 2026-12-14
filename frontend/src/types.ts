@@ -23,6 +23,7 @@ export interface TripSummaryDTO {
   timezone: string;
   start_at: number;
   end_at: number | null;
+  inactivity_reminder_days: number;
 }
 
 export interface BootstrapResponse {
@@ -76,6 +77,7 @@ export interface ExpenseDTO {
   weights_x100: Record<number, number>;
   has_receipt_photo: boolean;
   can_edit: boolean;
+  needs_review: boolean;
 }
 
 export interface TransferDTO {
@@ -105,6 +107,7 @@ export interface CreateTripRequest {
 export interface UpdateTripRequest {
   name?: string | null;
   timezone?: string | null;
+  inactivity_reminder_days?: number | null;
 }
 
 export interface JoinTripRequest {
@@ -139,6 +142,7 @@ export interface CreateExpenseRequest {
   split_mode?: SplitMode;
   shares?: ExpenseShareInputDTO[];
   idempotency_key: string;
+  needs_review?: boolean;
 }
 
 export interface UpdateExpenseRequest {
@@ -149,4 +153,5 @@ export interface UpdateExpenseRequest {
   spent_at: number;
   split_mode: SplitMode;
   shares?: ExpenseShareInputDTO[];
+  needs_review?: boolean;
 }

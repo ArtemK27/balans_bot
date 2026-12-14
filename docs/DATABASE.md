@@ -1,6 +1,6 @@
 # Архитектура базы данных `balans_bot` v2
 
-БД работает на **SQLite** (один файл `balans.db`) с чистым `aiosqlite` без тяжёлого ORM. Схема версионируется через SQL-миграции в папке [migrations/](../migrations/) ([001_init.sql](../migrations/001_init.sql), [002_hardening.sql](../migrations/002_hardening.sql)), которые применяются атомарно при старте приложения.
+БД работает на **SQLite** (один файл `balans.db`) с чистым `aiosqlite` без тяжёлого ORM. Схема версионируется через SQL-миграции в папке [migrations/](../migrations/) ([001_init.sql](../migrations/001_init.sql), [002_hardening.sql](../migrations/002_hardening.sql), [003_review_and_inactivity.sql](../migrations/003_review_and_inactivity.sql)), которые применяются атомарно при старте приложения.
 
 ---
 
@@ -25,6 +25,8 @@ erDiagram
         INTEGER created_by_user_id
         INTEGER start_at
         INTEGER end_at "NULL if active"
+        INTEGER inactivity_reminder_days "0 = disabled, default 5"
+        INTEGER inactivity_reminded_at "NULL until reminded"
     }
 
     trip_members {
@@ -53,6 +55,7 @@ erDiagram
         TEXT description
         INTEGER spent_at
         TEXT split_mode "auto | selected | custom | exact"
+        INTEGER needs_review "0 or 1"
         INTEGER version "optimistic lock"
         TEXT idempotency_key "UK with trip_id"
         TEXT idempotency_fingerprint
@@ -116,7 +119,7 @@ erDiagram
 Изолирует Telegram-группы. Все поездки привязаны к внутреннему `groups.id`, а не напрямую к `telegram_chat_id`. Если Telegram переводит обычную группу в супергруппу (`migrate_to_chat_id`), обновляется одна строка в `groups` — история поездок не теряется.
 
 ### `trips`
-Поездки внутри группы (`status IN ('active', 'closed')`). Частичный уникальный индекс `idx_trips_one_active_per_group` (`WHERE status = 'active'`) на уровне БД гарантирует не более одной активной поездки в группе. Закрытые поездки доступны только для чтения (архив).
+Поездки внутри группы (`status IN ('active', 'closed')`). Частичный уникальный индекс `idx_trips_one_active_per_group` (`WHERE status = 'active'`) на уровне БД гарантирует не более одной активной поездки в группе. Закрытые поездки доступны только для чтения (архив). Поля `inactivity_reminder_days` (0 = выключено, по умолчанию 5) и `inactivity_reminded_at` управляют разовым тихим напоминанием при простое поездки.
 
 ### `trip_members`
 Реестр семей в конкретной поездке (`UNIQUE(trip_id, user_id)`). Отделяет **личность и имя семьи** от **интервалов её участия**:
@@ -138,6 +141,7 @@ erDiagram
 - `idempotency_key` + `idempotency_fingerprint` — защита от дублей при плохом интернете в Mini App и от конфликта переиспользованного ключа.
 - `source_chat_id` + `source_message_id` — защита от дублей команды `/a` из Telegram (корректно работает и после миграции группы в супергруппу).
 - `deleted_at`, `deleted_by_user_id` — мягкое удаление (`soft-delete`) вместо физического `DELETE`.
+- `needs_review` — флаг `0/1` «Требует уточнения» (выставляется из `/a ... ?` или в Mini App).
 
 ### `expense_shares`
 Фиксированные доли или суммы для ручных режимов (`selected`, `custom_weights`, `exact_amounts`). Для автоматического режима `by_family_auto` строки сюда не пишутся — доли вычисляются динамически из `member_periods`.

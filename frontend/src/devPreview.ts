@@ -34,6 +34,7 @@ interface StoredExpense {
     amount_kopecks: number | null;
   }>;
   has_receipt_photo: boolean;
+  needs_review: boolean;
 }
 
 interface StoredMember {
@@ -183,6 +184,7 @@ function computeTripDetail(
       can_edit:
         stored.summary.status === "active" &&
         (isAdmin || exp.created_by_user_id === viewerUserId),
+      needs_review: exp.needs_review,
     };
   });
 
@@ -323,6 +325,7 @@ export function maybeEnableDevPreview(): boolean {
           timezone: TZ,
           start_at: tripStart,
           end_at: null,
+          inactivity_reminder_days: 5,
         },
         members: [
           {
@@ -360,6 +363,7 @@ export function maybeEnableDevPreview(): boolean {
             version: 1,
             shares: [],
             has_receipt_photo: false,
+            needs_review: false,
           },
           {
             id: 2,
@@ -367,12 +371,13 @@ export function maybeEnableDevPreview(): boolean {
             payer_member_id: 2,
             created_by_user_id: 102,
             amount_kopecks: 534_300,
-            description: "морепродукты",
+            description: "морепродукты (уточнить доли)",
             spent_at: tripStart + 9 * 60,
             split_mode: "by_family_auto",
             version: 1,
             shares: [],
             has_receipt_photo: false,
+            needs_review: true,
           },
           {
             id: 3,
@@ -380,12 +385,13 @@ export function maybeEnableDevPreview(): boolean {
             payer_member_id: 1,
             created_by_user_id: 101,
             amount_kopecks: 155_000,
-            description: "шашлык",
+            description: "шашлык и алкоголь на Артёма и Лёшу",
             spent_at: tripStart + 8 * 60,
             split_mode: "by_family_auto",
             version: 1,
             shares: [],
             has_receipt_photo: true,
+            needs_review: true,
           },
           {
             id: 4,
@@ -399,6 +405,7 @@ export function maybeEnableDevPreview(): boolean {
             version: 1,
             shares: [],
             has_receipt_photo: false,
+            needs_review: false,
           },
         ],
       },
@@ -413,6 +420,7 @@ export function maybeEnableDevPreview(): boolean {
           timezone: TZ,
           start_at: tripStart - 10 * 86400,
           end_at: tripStart - 8 * 86400,
+          inactivity_reminder_days: 5,
         },
         members: [
           {
@@ -457,6 +465,7 @@ export function maybeEnableDevPreview(): boolean {
             version: 1,
             shares: [],
             has_receipt_photo: false,
+            needs_review: false,
           },
         ],
       },
@@ -513,6 +522,7 @@ export function maybeEnableDevPreview(): boolean {
           timezone: req.timezone || TZ,
           start_at: now,
           end_at: null,
+          inactivity_reminder_days: 5,
         },
         members: [
           {
@@ -550,13 +560,45 @@ export function maybeEnableDevPreview(): boolean {
       const req = body as UpdateTripRequest;
       if (req.name) trip.summary.name = req.name;
       if (req.timezone) trip.summary.timezone = req.timezone;
+      if (typeof req.inactivity_reminder_days === "number") {
+        trip.summary.inactivity_reminder_days = req.inactivity_reminder_days;
+      }
       return jsonResponse(computeTripDetail(trip, viewerUserId, isAdmin));
     }
 
     if (rest === "/close" && method === "POST") {
+      const force = url.searchParams.get("force") === "true";
+      const reviewCount = trip.expenses.filter((e) => e.needs_review).length;
+      if (!force && reviewCount > 0) {
+        return jsonResponse(
+          {
+            detail: `В поездке есть траты с пометкой «Уточнить» (${reviewCount}). Разберите их или подтвердите принудительное закрытие.`,
+          },
+          409,
+        );
+      }
       trip.summary.status = "closed";
       trip.summary.end_at = Math.floor(Date.now() / 1000);
       if (activeTripId === tripId) activeTripId = null;
+      return jsonResponse(computeTripDetail(trip, viewerUserId, isAdmin));
+    }
+
+    if (rest === "/reopen" && method === "POST") {
+      if (trip.summary.status !== "closed") {
+        return jsonResponse({ detail: "Поездка уже активна." }, 409);
+      }
+      if (activeTripId !== null) {
+        const active = trips.get(activeTripId);
+        return jsonResponse(
+          {
+            detail: `Сперва завершите активную поездку «${active?.summary.name ?? ""}».`,
+          },
+          409,
+        );
+      }
+      trip.summary.status = "active";
+      trip.summary.end_at = null;
+      activeTripId = tripId;
       return jsonResponse(computeTripDetail(trip, viewerUserId, isAdmin));
     }
 
@@ -634,6 +676,7 @@ export function maybeEnableDevPreview(): boolean {
           amount_kopecks: s.amount_kopecks ?? null,
         })),
         has_receipt_photo: false,
+        needs_review: Boolean(req.needs_review),
       });
       return jsonResponse(computeTripDetail(trip, viewerUserId, isAdmin));
     }
@@ -665,6 +708,10 @@ export function maybeEnableDevPreview(): boolean {
             weight_x100: s.weight_x100 ?? null,
             amount_kopecks: s.amount_kopecks ?? null,
           })),
+          needs_review:
+            typeof req.needs_review === "boolean"
+              ? req.needs_review
+              : current.needs_review,
           version: current.version + 1,
         };
         return jsonResponse(computeTripDetail(trip, viewerUserId, isAdmin));

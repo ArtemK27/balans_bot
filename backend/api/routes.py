@@ -16,6 +16,7 @@ from backend.api.auth import (
     parse_start_param,
 )
 from backend.api.notify import (
+    format_days_ru,
     format_member_join_notice,
     notify_expense_created,
     notify_expense_deleted,
@@ -23,6 +24,7 @@ from backend.api.notify import (
     notify_member_change,
     notify_trip_closed,
     notify_trip_created,
+    notify_trip_reopened,
 )
 from backend.api.schemas import (
     BootstrapResponse,
@@ -65,6 +67,7 @@ def _trip_to_summary(trip: Trip) -> TripSummaryDTO:
         timezone=trip.timezone,
         start_at=trip.start_at,
         end_at=trip.end_at,
+        inactivity_reminder_days=trip.inactivity_reminder_days,
     )
 
 
@@ -199,6 +202,7 @@ async def _build_trip_detail(
                 weights_x100=alloc.weights_x100,
                 has_receipt_photo=bool(exp.receipt_photo_file_id),
                 can_edit=can_edit,
+                needs_review=exp.needs_review,
             )
         )
 
@@ -326,17 +330,26 @@ async def update_trip_api(
 
     try:
         updated = await repo.update_trip(
-            trip_id, name=payload.name, timezone=payload.timezone
+            trip_id,
+            name=payload.name,
+            timezone=payload.timezone,
+            inactivity_reminder_days=payload.inactivity_reminder_days,
         )
     except (NotFoundError, ConflictError, DomainValidationError) as exc:
         raise _map_repo_error(exc) from exc
 
+    reminder_label = (
+        "выкл"
+        if updated.inactivity_reminder_days == 0
+        else format_days_ru(updated.inactivity_reminder_days)
+    )
     await notify_member_change(
         runtime.bot,
         auth_ctx.group.telegram_chat_id,
         text=(
             f"Настройки поездки обновлены: «{html.escape(updated.name)}» "
-            f"(часовой пояс: {html.escape(updated.timezone)})."
+            f"(часовой пояс: {html.escape(updated.timezone)}, "
+            f"напоминание о простое: {reminder_label})."
         ),
     )
     return await _build_trip_detail(repo, trip_id, auth_ctx)
@@ -344,6 +357,38 @@ async def update_trip_api(
 
 @api_router.post("/groups/{group_id}/trips/{trip_id}/close", response_model=TripDetailResponse)
 async def close_trip_api(
+    group_id: int,
+    trip_id: int,
+    request: Request,
+    force: bool = Query(default=False),
+    x_telegram_init_data: str | None = Header(default=None),
+) -> TripDetailResponse:
+    auth_ctx = await _auth(request, group_id, x_telegram_init_data, require_admin=True)
+    runtime = request.app.state.runtime
+    repo: TripRepository = runtime.repo
+    await _require_trip_in_group(repo, group_id, trip_id)
+
+    try:
+        await repo.close_trip(trip_id, force=force)
+    except (NotFoundError, ConflictError, DomainValidationError) as exc:
+        raise _map_repo_error(exc) from exc
+
+    snapshot, calc = await repo.calculate_trip_by_id(trip_id)
+    await notify_trip_closed(
+        runtime.bot,
+        auth_ctx.group.telegram_chat_id,
+        actor_name=auth_ctx.user.display_name,
+        snapshot=snapshot,
+        calc=calc,
+    )
+    return await _build_trip_detail(repo, trip_id, auth_ctx)
+
+
+@api_router.post(
+    "/groups/{group_id}/trips/{trip_id}/reopen",
+    response_model=TripDetailResponse,
+)
+async def reopen_trip_api(
     group_id: int,
     trip_id: int,
     request: Request,
@@ -355,17 +400,15 @@ async def close_trip_api(
     await _require_trip_in_group(repo, group_id, trip_id)
 
     try:
-        await repo.close_trip(trip_id)
+        reopened = await repo.reopen_trip(trip_id)
     except (NotFoundError, ConflictError, DomainValidationError) as exc:
         raise _map_repo_error(exc) from exc
 
-    snapshot, calc = await repo.calculate_trip_by_id(trip_id)
-    await notify_trip_closed(
+    await notify_trip_reopened(
         runtime.bot,
         auth_ctx.group.telegram_chat_id,
         actor_name=auth_ctx.user.display_name,
-        snapshot=snapshot,
-        calc=calc,
+        trip=reopened,
     )
     return await _build_trip_detail(repo, trip_id, auth_ctx)
 
@@ -536,6 +579,7 @@ async def create_expense_api(
             split_mode=payload.split_mode,
             shares=shares,
             idempotency_key=payload.idempotency_key,
+            needs_review=payload.needs_review,
         )
     except (NotFoundError, ConflictError, DomainValidationError) as exc:
         raise _map_repo_error(exc) from exc
@@ -606,6 +650,7 @@ async def update_expense_api(
             spent_at=payload.spent_at,
             split_mode=payload.split_mode,
             shares=shares,
+            needs_review=payload.needs_review,
         )
     except (NotFoundError, ConflictError, DomainValidationError) as exc:
         raise _map_repo_error(exc) from exc

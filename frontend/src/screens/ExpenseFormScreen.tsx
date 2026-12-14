@@ -52,6 +52,7 @@ interface ExpenseFormData {
   selectedIds: number[];
   customWeights: Record<number, string>;
   exactAmounts: Record<number, string>;
+  needsReview: boolean;
   idempotency_key: string;
 }
 
@@ -133,6 +134,7 @@ function isValidForm(value: unknown): value is ExpenseFormData {
     value.selectedIds.every((id: unknown) => Number.isSafeInteger(id)) &&
     isStringMap(value.customWeights) &&
     isStringMap(value.exactAmounts) &&
+    (value.needsReview === undefined || typeof value.needsReview === "boolean") &&
     typeof value.idempotency_key === "string" &&
     /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
       value.idempotency_key,
@@ -155,6 +157,8 @@ function isPendingRequest(
     Number.isSafeInteger(value.amount_kopecks) &&
     value.amount_kopecks > 0 &&
     typeof value.description === "string" &&
+    (value.needs_review === undefined ||
+      typeof value.needs_review === "boolean") &&
     Number.isSafeInteger(value.spent_at) &&
     isSplitMode(value.split_mode) &&
     Array.isArray(value.shares) &&
@@ -223,6 +227,7 @@ function buildForm(
     selectedIds,
     customWeights,
     exactAmounts,
+    needsReview: expense?.needs_review ?? false,
     idempotency_key: expense ? "" : generateUuid(),
   };
 }
@@ -264,7 +269,10 @@ function loadInitialState(props: ExpenseFormScreenProps): InitialState {
       return state;
     }
 
-    const form = { ...draft.form };
+    const form: ExpenseFormData = {
+      ...draft.form,
+      needsReview: Boolean(draft.form.needsReview),
+    };
 
     if (draft.timezone !== tripDetail.trip.timezone) {
       const timestamp = resolveTimestamp(form, draft.timezone);
@@ -829,6 +837,7 @@ function ExpenseEditor(props: ExpenseFormScreenProps) {
           spent_at: spentAt,
           split_mode: form.mode,
           shares: distribution.shares,
+          needs_review: form.needsReview,
         };
 
         if (baseExpense) {
@@ -1104,6 +1113,27 @@ function ExpenseEditor(props: ExpenseFormScreenProps) {
                   </button>
                 </div>
               )}
+            </div>
+
+            <div class="inline-divider">
+              <label class="toggle-row">
+                <span class="toggle-text">
+                  <span class="toggle-label">Требует уточнения</span>
+                  <span class="toggle-hint">
+                    Пометить, чтобы вернуться к сумме или долям позже
+                  </span>
+                </span>
+                <input
+                  type="checkbox"
+                  role="switch"
+                  class="switch-input"
+                  checked={form.needsReview}
+                  onChange={(event) => {
+                    hapticImpact();
+                    change({ needsReview: event.currentTarget.checked });
+                  }}
+                />
+              </label>
             </div>
           </div>
 

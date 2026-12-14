@@ -332,10 +332,26 @@ export function updateTrip(
 export function closeTrip(
   groupId: number,
   tripId: number,
+  options?: { force?: boolean; signal?: AbortSignal },
+): Promise<TripDetailResponse> {
+  const query = options?.force ? "?force=true" : "";
+
+  return requestJson<TripDetailResponse>(
+    `${tripPath(groupId, tripId)}/close${query}`,
+    {
+      method: "POST",
+      signal: options?.signal,
+    },
+  );
+}
+
+export function reopenTrip(
+  groupId: number,
+  tripId: number,
   signal?: AbortSignal,
 ): Promise<TripDetailResponse> {
   return requestJson<TripDetailResponse>(
-    `${tripPath(groupId, tripId)}/close`,
+    `${tripPath(groupId, tripId)}/reopen`,
     {
       method: "POST",
       signal,

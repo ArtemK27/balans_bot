@@ -27,6 +27,7 @@ from backend.backup import (
 from backend.bot.permissions import ChatPermissionChecker
 from backend.bot.router import BotContext, build_router
 from backend.db import Database
+from backend.inactivity import inactivity_reminder_loop
 from backend.repository import TripRepository
 from backend.settings import Settings
 
@@ -42,9 +43,11 @@ class AppRuntime:
     backup_service: BackupService
     bot_enabled: bool = False
     bot: Bot | None = None
+    bot_username: str = ""
     dispatcher: Dispatcher | None = None
     polling_task: asyncio.Task[None] | None = None
     backup_task: asyncio.Task[None] | None = None
+    inactivity_task: asyncio.Task[None] | None = None
 
 
 def _resolve_frontend_dist() -> Path:
@@ -59,6 +62,7 @@ def create_app(
     *,
     start_bot: bool = True,
     start_backup_scheduler: bool = True,
+    start_inactivity_scheduler: bool = True,
     frontend_dist_dir: Path | None = None,
 ) -> FastAPI:
     """Create the FastAPI app with managed SQLite, REST API, SPA, aiogram polling, and backups."""
@@ -79,13 +83,19 @@ def create_app(
 
         db = Database(db_path=cfg.db_path, migrations_dir=cfg.migrations_dir)
         bot: Bot | None = None
+        bot_username = ""
         dp: Dispatcher | None = None
         polling_task: asyncio.Task[None] | None = None
         backup_task: asyncio.Task[None] | None = None
+        inactivity_task: asyncio.Task[None] | None = None
 
         try:
             await db.connect()
-            repo = TripRepository(db, default_timezone=cfg.default_timezone)
+            repo = TripRepository(
+                db,
+                default_timezone=cfg.default_timezone,
+                default_inactivity_reminder_days=cfg.inactivity_reminder_days,
+            )
             permissions = ChatPermissionChecker(ttl_seconds=60.0)
 
             sinks: list[BackupSink] = []
@@ -146,6 +156,17 @@ def create_app(
                     name="daily_backup_loop",
                 )
 
+            if bot_enabled and bot is not None and start_inactivity_scheduler:
+                inactivity_task = asyncio.create_task(
+                    inactivity_reminder_loop(
+                        repo,
+                        bot,
+                        bot_username=bot_username,
+                        mini_app_short_name=cfg.mini_app_short_name,
+                    ),
+                    name="inactivity_reminder_loop",
+                )
+
             app.state.runtime = AppRuntime(
                 settings=cfg,
                 db=db,
@@ -154,13 +175,20 @@ def create_app(
                 backup_service=backup_service,
                 bot_enabled=bot_enabled,
                 bot=bot,
+                bot_username=bot_username,
                 dispatcher=dp,
                 polling_task=polling_task,
                 backup_task=backup_task,
+                inactivity_task=inactivity_task,
             )
 
             yield
         finally:
+            if inactivity_task is not None and not inactivity_task.done():
+                inactivity_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await inactivity_task
+
             if backup_task is not None and not backup_task.done():
                 backup_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):

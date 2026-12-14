@@ -24,6 +24,7 @@ class Settings:
     log_level: str
     host: str
     port: int
+    inactivity_reminder_days: int = 5
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -54,6 +55,12 @@ class Settings:
         except ZoneInfoNotFoundError as exc:
             raise ValueError(f"Invalid DEFAULT_TIMEZONE: {default_timezone!r}") from exc
 
+        inactivity_reminder_days = int(os.getenv("INACTIVITY_REMINDER_DAYS", "5"))
+        if not (0 <= inactivity_reminder_days <= 365):
+            raise ValueError(
+                f"Invalid INACTIVITY_REMINDER_DAYS: {inactivity_reminder_days!r} (expected 0..365)"
+            )
+
         log_level = os.getenv("LOG_LEVEL", "INFO").strip().upper()
         host = os.getenv("HOST", "0.0.0.0").strip()
         port = int(os.getenv("PORT", "8000"))
@@ -73,4 +80,5 @@ class Settings:
             log_level=log_level,
             host=host,
             port=port,
+            inactivity_reminder_days=inactivity_reminder_days,
         )

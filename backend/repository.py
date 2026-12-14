@@ -61,6 +61,8 @@ class Trip:
     created_by_user_id: int
     start_at: int
     end_at: int | None
+    inactivity_reminder_days: int = 5
+    inactivity_reminded_at: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,6 +103,18 @@ class ExpenseRow:
     deleted_by_user_id: int | None
     shares: tuple[ExpenseShareInput, ...] = ()
     receipt_photo_file_id: str | None = None
+    needs_review: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class DueInactivityReminder:
+    group_id: int
+    telegram_chat_id: int
+    trip_id: int
+    trip_name: str
+    inactivity_reminder_days: int
+    idle_days: int
+    needs_review_count: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -130,6 +144,14 @@ def _row_to_group(row: aiosqlite.Row) -> Group:
     )
 
 
+def _validate_inactivity_days(days: int) -> int:
+    if not isinstance(days, int) or isinstance(days, bool) or not (0 <= days <= 365):
+        raise DomainValidationError(
+            "Интервал напоминания о простое должен быть от 0 до 365 дней"
+        )
+    return days
+
+
 def _row_to_trip(row: aiosqlite.Row) -> Trip:
     return Trip(
         id=row["id"],
@@ -140,6 +162,8 @@ def _row_to_trip(row: aiosqlite.Row) -> Trip:
         created_by_user_id=row["created_by_user_id"],
         start_at=row["start_at"],
         end_at=row["end_at"],
+        inactivity_reminder_days=int(row["inactivity_reminder_days"]),
+        inactivity_reminded_at=row["inactivity_reminded_at"],
     )
 
 
@@ -163,8 +187,9 @@ def _compute_idempotency_fingerprint(
     spent_at: int | None,
     split_mode: SplitMode,
     shares: tuple[ExpenseShareInput, ...],
+    needs_review: bool = False,
 ) -> str:
-    canonical = {
+    canonical: dict[str, object] = {
         "created_by_user_id": created_by_user_id,
         "payer_member_id": payer_member_id,
         "amount_kopecks": amount_kopecks,
@@ -176,6 +201,8 @@ def _compute_idempotency_fingerprint(
             for s in sorted(shares, key=lambda x: x.member_id)
         ],
     }
+    if needs_review:
+        canonical["needs_review"] = True
     encoded = json.dumps(canonical, separators=(",", ":"), sort_keys=True).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
 
@@ -242,6 +269,7 @@ async def _fetch_expense_row(
         deleted_by_user_id=row["deleted_by_user_id"],
         shares=shares,
         receipt_photo_file_id=photo_file_id,
+        needs_review=bool(row["needs_review"]),
     )
 
 
@@ -308,9 +336,17 @@ async def _load_active_auto_expenses(
 class TripRepository:
     """High-level transactional operations on groups, trips, members, periods, and expenses."""
 
-    def __init__(self, db: Database, default_timezone: str = "UTC") -> None:
+    def __init__(
+        self,
+        db: Database,
+        default_timezone: str = "UTC",
+        default_inactivity_reminder_days: int = 5,
+    ) -> None:
         self.db = db
         self.default_timezone = _validate_timezone(default_timezone)
+        self.default_inactivity_reminder_days = _validate_inactivity_days(
+            default_inactivity_reminder_days
+        )
 
     # ------------------------------------------------------------------
     # Groups
@@ -451,6 +487,7 @@ class TripRepository:
         timezone: str | None = None,
         start_at: int | None = None,
         copy_from_trip_id: int | None = None,
+        inactivity_reminder_days: int | None = None,
     ) -> Trip:
         cleaned_name = name.strip()
         if not cleaned_name:
@@ -458,6 +495,11 @@ class TripRepository:
         if len(cleaned_name) > 120:
             raise DomainValidationError("Название поездки слишком длинное (макс. 120 символов)")
 
+        reminder_days = (
+            self.default_inactivity_reminder_days
+            if inactivity_reminder_days is None
+            else _validate_inactivity_days(inactivity_reminder_days)
+        )
         now = int(time.time()) if start_at is None else start_at
 
         async with self.db.write_transaction() as conn:
@@ -480,10 +522,13 @@ class TripRepository:
 
             cur = await conn.execute(
                 """
-                INSERT INTO trips (group_id, name, status, timezone, created_by_user_id, start_at, end_at)
-                VALUES (?, ?, 'active', ?, ?, ?, NULL)
+                INSERT INTO trips (
+                    group_id, name, status, timezone, created_by_user_id,
+                    start_at, end_at, inactivity_reminder_days, inactivity_reminded_at
+                )
+                VALUES (?, ?, 'active', ?, ?, ?, NULL, ?, NULL)
                 """,
-                (group_id, cleaned_name, tz, created_by_user_id, now),
+                (group_id, cleaned_name, tz, created_by_user_id, now, reminder_days),
             )
             trip_id = cur.lastrowid
             assert trip_id is not None
@@ -565,11 +610,14 @@ class TripRepository:
         *,
         name: str | None = None,
         timezone: str | None = None,
+        inactivity_reminder_days: int | None = None,
     ) -> Trip:
         async with self.db.write_transaction() as conn:
             trip = await _require_active_trip(conn, trip_id)
             new_name = trip.name
             new_tz = trip.timezone
+            new_reminder_days = trip.inactivity_reminder_days
+            new_reminded_at = trip.inactivity_reminded_at
 
             if name is not None:
                 cleaned = name.strip()
@@ -584,18 +632,167 @@ class TripRepository:
             if timezone is not None:
                 new_tz = _validate_timezone(timezone)
 
+            if inactivity_reminder_days is not None:
+                validated_days = _validate_inactivity_days(inactivity_reminder_days)
+                if validated_days != trip.inactivity_reminder_days:
+                    new_reminder_days = validated_days
+                    new_reminded_at = None
+
             await conn.execute(
-                "UPDATE trips SET name = ?, timezone = ? WHERE id = ?",
-                (new_name, new_tz, trip_id),
+                """
+                UPDATE trips
+                SET name = ?,
+                    timezone = ?,
+                    inactivity_reminder_days = ?,
+                    inactivity_reminded_at = ?
+                WHERE id = ?
+                """,
+                (new_name, new_tz, new_reminder_days, new_reminded_at, trip_id),
             )
             cur = await conn.execute("SELECT * FROM trips WHERE id = ?", (trip_id,))
             row = await cur.fetchone()
             assert row is not None
             return _row_to_trip(row)
 
-    async def close_trip(self, trip_id: int, *, end_at: int | None = None) -> Trip:
+    async def list_due_inactivity_trip_ids(
+        self,
+        *,
+        now_ts: int | None = None,
+    ) -> list[int]:
+        """List active trip IDs currently eligible for a one-time inactivity reminder."""
+        now = int(time.time()) if now_ts is None else now_ts
+        due_ids: list[int] = []
+
+        async with self.db.read_transaction() as conn:
+            cur = await conn.execute(
+                """
+                SELECT
+                    t.id AS trip_id,
+                    t.start_at,
+                    t.inactivity_reminder_days,
+                    COALESCE(
+                        (
+                            SELECT MAX(e.created_at)
+                            FROM expenses e
+                            WHERE e.trip_id = t.id
+                        ),
+                        t.start_at
+                    ) AS last_expense_at
+                FROM trips t
+                WHERE t.status = 'active'
+                  AND t.inactivity_reminder_days > 0
+                  AND t.inactivity_reminded_at IS NULL
+                ORDER BY t.id ASC
+                """
+            )
+            for row in await cur.fetchall():
+                reminder_days = int(row["inactivity_reminder_days"])
+                last_activity = max(int(row["start_at"]), int(row["last_expense_at"]))
+                if now - last_activity >= reminder_days * 86_400:
+                    due_ids.append(int(row["trip_id"]))
+
+        return due_ids
+
+    async def claim_trip_inactivity_reminder(
+        self,
+        trip_id: int,
+        *,
+        now_ts: int | None = None,
+    ) -> DueInactivityReminder | None:
+        """Atomically re-verify and claim one active trip for an inactivity reminder."""
+        now = int(time.time()) if now_ts is None else now_ts
+
+        async with self.db.write_transaction() as conn:
+            cur = await conn.execute(
+                """
+                SELECT
+                    t.id AS trip_id,
+                    t.group_id,
+                    t.name AS trip_name,
+                    t.start_at,
+                    t.inactivity_reminder_days,
+                    g.telegram_chat_id,
+                    COALESCE(
+                        (
+                            SELECT MAX(e.created_at)
+                            FROM expenses e
+                            WHERE e.trip_id = t.id
+                        ),
+                        t.start_at
+                    ) AS last_expense_at,
+                    (
+                        SELECT COUNT(*)
+                        FROM expenses e
+                        WHERE e.trip_id = t.id
+                          AND e.deleted_at IS NULL
+                          AND e.needs_review = 1
+                    ) AS needs_review_count
+                FROM trips t
+                JOIN groups g ON g.id = t.group_id
+                WHERE t.id = ?
+                  AND t.status = 'active'
+                  AND t.inactivity_reminder_days > 0
+                  AND t.inactivity_reminded_at IS NULL
+                """,
+                (trip_id,),
+            )
+            row = await cur.fetchone()
+            if row is None:
+                return None
+
+            reminder_days = int(row["inactivity_reminder_days"])
+            last_activity = max(int(row["start_at"]), int(row["last_expense_at"]))
+            elapsed = now - last_activity
+            if elapsed < reminder_days * 86_400:
+                return None
+
+            upd = await conn.execute(
+                """
+                UPDATE trips
+                SET inactivity_reminded_at = ?
+                WHERE id = ? AND status = 'active' AND inactivity_reminded_at IS NULL
+                """,
+                (now, trip_id),
+            )
+            if upd.rowcount != 1:
+                return None
+
+            return DueInactivityReminder(
+                group_id=int(row["group_id"]),
+                telegram_chat_id=int(row["telegram_chat_id"]),
+                trip_id=int(row["trip_id"]),
+                trip_name=str(row["trip_name"]),
+                inactivity_reminder_days=reminder_days,
+                idle_days=elapsed // 86_400,
+                needs_review_count=int(row["needs_review_count"]),
+            )
+
+    async def close_trip(
+        self,
+        trip_id: int,
+        *,
+        end_at: int | None = None,
+        force: bool = False,
+    ) -> Trip:
         async with self.db.write_transaction() as conn:
             trip = await _require_active_trip(conn, trip_id)
+            if not force:
+                cur_rev = await conn.execute(
+                    """
+                    SELECT COUNT(*) AS cnt
+                    FROM expenses
+                    WHERE trip_id = ? AND deleted_at IS NULL AND needs_review = 1
+                    """,
+                    (trip_id,),
+                )
+                rev_row = await cur_rev.fetchone()
+                rev_count = int(rev_row["cnt"]) if rev_row is not None else 0
+                if rev_count > 0:
+                    raise ConflictError(
+                        f"В поездке есть траты с пометкой «Уточнить» ({rev_count}). "
+                        "Разберите их или подтвердите принудительное закрытие."
+                    )
+
             close_ts = max(trip.start_at, int(time.time()) if end_at is None else end_at)
             await conn.execute(
                 "UPDATE trips SET status = 'closed', end_at = ? WHERE id = ?",
@@ -605,6 +802,46 @@ class TripRepository:
             row = await cur.fetchone()
             assert row is not None
             return _row_to_trip(row)
+
+    async def reopen_trip(self, trip_id: int) -> Trip:
+        """Reopen a closed trip into active status when the group has no other active trip."""
+        now = int(time.time())
+        async with self.db.write_transaction() as conn:
+            cur = await conn.execute("SELECT * FROM trips WHERE id = ?", (trip_id,))
+            row = await cur.fetchone()
+            if row is None:
+                raise NotFoundError(f"Поездка {trip_id} не найдена")
+
+            trip = _row_to_trip(row)
+            if trip.status != "closed":
+                raise ConflictError(f"Поездка «{trip.name}» уже активна")
+
+            cur_active = await conn.execute(
+                "SELECT id, name FROM trips WHERE group_id = ? AND status = 'active'",
+                (trip.group_id,),
+            )
+            active = await cur_active.fetchone()
+            if active is not None:
+                raise ConflictError(
+                    f"Сперва завершите активную поездку «{active['name']}»"
+                )
+
+            # Mark inactivity_reminded_at = now so reopening an old trip does not
+            # immediately trigger a stale inactivity reminder; new expenses reset it.
+            await conn.execute(
+                """
+                UPDATE trips
+                SET status = 'active',
+                    end_at = NULL,
+                    inactivity_reminded_at = ?
+                WHERE id = ? AND status = 'closed'
+                """,
+                (now, trip_id),
+            )
+            cur_upd = await conn.execute("SELECT * FROM trips WHERE id = ?", (trip_id,))
+            upd_row = await cur_upd.fetchone()
+            assert upd_row is not None
+            return _row_to_trip(upd_row)
 
     # ------------------------------------------------------------------
     # Members & Periods
@@ -1019,6 +1256,7 @@ class TripRepository:
         source_message_id: int | None = None,
         source_chat_id: int | None = None,
         receipt_photo_file_id: str | None = None,
+        needs_review: bool = False,
     ) -> tuple[ExpenseRow, bool]:
         """Create an expense atomically. Returns `(expense, created)` where `created=False` on duplicate."""
         cleaned_desc = description.strip()
@@ -1029,6 +1267,7 @@ class TripRepository:
 
         now = int(time.time())
         ts = now if spent_at is None else spent_at
+        review_flag = bool(needs_review)
         fingerprint = (
             _compute_idempotency_fingerprint(
                 created_by_user_id=created_by_user_id,
@@ -1038,6 +1277,7 @@ class TripRepository:
                 spent_at=spent_at,
                 split_mode=split_mode,
                 shares=shares,
+                needs_review=review_flag,
             )
             if idempotency_key is not None
             else None
@@ -1131,11 +1371,11 @@ class TripRepository:
                 INSERT INTO expenses (
                     trip_id, payer_member_id, created_by_user_id,
                     amount_kopecks, description, spent_at, split_mode,
-                    version, idempotency_key, idempotency_fingerprint,
+                    needs_review, version, idempotency_key, idempotency_fingerprint,
                     source_chat_id, source_message_id,
                     created_at, updated_at, deleted_at, deleted_by_user_id
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, NULL, NULL)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, NULL, NULL)
                 """,
                 (
                     trip_id,
@@ -1145,6 +1385,7 @@ class TripRepository:
                     cleaned_desc,
                     ts,
                     split_mode.value,
+                    1 if review_flag else 0,
                     idempotency_key,
                     fingerprint,
                     effective_source_chat_id,
@@ -1155,6 +1396,16 @@ class TripRepository:
             )
             expense_id = cur_ins.lastrowid
             assert expense_id is not None
+
+            # Reset inactivity reminder state because the trip has new activity.
+            await conn.execute(
+                """
+                UPDATE trips
+                SET inactivity_reminded_at = NULL
+                WHERE id = ? AND inactivity_reminded_at IS NOT NULL
+                """,
+                (trip_id,),
+            )
 
             if split_mode != SplitMode.BY_FAMILY_AUTO:
                 for share in shares:
@@ -1189,6 +1440,7 @@ class TripRepository:
         spent_at: int,
         split_mode: SplitMode,
         shares: tuple[ExpenseShareInput, ...] = (),
+        needs_review: bool | None = None,
     ) -> ExpenseRow:
         cleaned_desc = description.strip()
         if not cleaned_desc:
@@ -1234,6 +1486,12 @@ class TripRepository:
             except CalculationError as exc:
                 raise DomainValidationError(str(exc)) from exc
 
+            effective_needs_review = (
+                bool(existing["needs_review"])
+                if needs_review is None
+                else bool(needs_review)
+            )
+
             await conn.execute(
                 """
                 UPDATE expenses
@@ -1242,6 +1500,7 @@ class TripRepository:
                     description = ?,
                     spent_at = ?,
                     split_mode = ?,
+                    needs_review = ?,
                     version = version + 1,
                     updated_at = ?
                 WHERE id = ? AND version = ?
@@ -1252,6 +1511,7 @@ class TripRepository:
                     cleaned_desc,
                     spent_at,
                     split_mode.value,
+                    1 if effective_needs_review else 0,
                     now,
                     expense_id,
                     expected_version,
@@ -1432,6 +1692,7 @@ class TripRepository:
                     deleted_by_user_id=r["deleted_by_user_id"],
                     shares=tuple(shares_by_expense.get(r["id"], ())),
                     receipt_photo_file_id=r["photo_file_id"],
+                    needs_review=bool(r["needs_review"]),
                 )
                 for r in exp_rows
             ]

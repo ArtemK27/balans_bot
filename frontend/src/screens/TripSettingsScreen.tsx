@@ -3,16 +3,39 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { ApiError, closeTrip, updateTrip } from "../api";
 import { TimezoneField, validTimezone } from "../components/TimezoneField";
 import { hapticImpact, hapticNotification } from "../telegram";
-import type { TripDetailResponse } from "../types";
+import type { TripDetailResponse, UpdateTripRequest } from "../types";
+import { formatRubles } from "../utils/money";
 
 export interface TripSettingsScreenProps {
   groupId: number;
   tripDetail: TripDetailResponse;
   onTripUpdated: (updated: TripDetailResponse, message: string) => void;
   onTripClosed: (closed: TripDetailResponse) => void;
+  onReloadTrip: () => Promise<void>;
+  onReviewExpenses: () => void;
   onClose: () => void;
   onBusyChange?: (busy: boolean) => void;
   onToast: (msg: string) => void;
+}
+
+const INACTIVITY_PRESETS = [0, 3, 5, 7] as const;
+
+function formatReminderOption(days: number): string {
+  if (days === 0) {
+    return "Выкл";
+  }
+  const mod100 = days % 100;
+  const mod10 = days % 10;
+  if (mod100 >= 11 && mod100 <= 14) {
+    return `${days} дней`;
+  }
+  if (mod10 === 1) {
+    return `${days} день`;
+  }
+  if (mod10 >= 2 && mod10 <= 4) {
+    return `${days} дня`;
+  }
+  return `${days} дней`;
 }
 
 type Action = "settings" | "close";
@@ -32,14 +55,19 @@ export function TripSettingsScreen({
   tripDetail,
   onTripUpdated,
   onTripClosed,
+  onReloadTrip,
+  onReviewExpenses,
   onClose,
   onBusyChange,
   onToast,
 }: TripSettingsScreenProps) {
-  const { trip } = tripDetail;
+  const { trip, expenses } = tripDetail;
 
   const [name, setName] = useState(trip.name);
   const [timezone, setTimezone] = useState(trip.timezone);
+  const [inactivityDays, setInactivityDays] = useState(
+    trip.inactivity_reminder_days,
+  );
   const [confirmClose, setConfirmClose] = useState(false);
   const [busy, setBusy] = useState<Action | null>(null);
   const [error, setError] = useState<{ action: Action; message: string } | null>(null);
@@ -48,6 +76,19 @@ export function TripSettingsScreen({
   const mounted = useRef(true);
   const busyCallback = useRef(onBusyChange);
   busyCallback.current = onBusyChange;
+  const prevTripRef = useRef(trip);
+
+  useEffect(() => {
+    const prev = prevTripRef.current;
+    if (prev !== trip) {
+      if (name === prev.name) setName(trip.name);
+      if (timezone === prev.timezone) setTimezone(trip.timezone);
+      if (inactivityDays === prev.inactivity_reminder_days) {
+        setInactivityDays(trip.inactivity_reminder_days);
+      }
+      prevTripRef.current = trip;
+    }
+  }, [trip, name, timezone, inactivityDays]);
 
   useEffect(() => {
     mounted.current = true;
@@ -65,10 +106,25 @@ export function TripSettingsScreen({
   const validFields =
     name.trim().length > 0 &&
     name.trim().length <= 120 &&
-    validTimezone(timezone);
+    validTimezone(timezone) &&
+    Number.isInteger(inactivityDays) &&
+    inactivityDays >= 0 &&
+    inactivityDays <= 365;
 
   const dirty =
-    name.trim() !== trip.name || timezone.trim() !== trip.timezone;
+    name.trim() !== trip.name ||
+    timezone.trim() !== trip.timezone ||
+    inactivityDays !== trip.inactivity_reminder_days;
+
+  const reminderOptions = INACTIVITY_PRESETS.includes(
+    trip.inactivity_reminder_days as (typeof INACTIVITY_PRESETS)[number],
+  )
+    ? [...INACTIVITY_PRESETS]
+    : [...INACTIVITY_PRESETS, trip.inactivity_reminder_days].sort(
+        (a, b) => a - b,
+      );
+
+  const reviewExpenses = expenses.filter((expense) => expense.needs_review);
 
   async function run(
     action: Action,
@@ -95,6 +151,13 @@ export function TripSettingsScreen({
 
         if (reason instanceof ApiError && reason.status === 0) {
           onToast("Связь прервалась. Проверьте данные перед повтором.");
+        } else if (
+          action === "close" &&
+          reason instanceof ApiError &&
+          reason.status === 409
+        ) {
+          setConfirmClose(false);
+          void onReloadTrip();
         }
       }
 
@@ -141,16 +204,24 @@ export function TripSettingsScreen({
               return;
             }
 
+            const patch: UpdateTripRequest = {};
+            if (name.trim() !== trip.name) {
+              patch.name = name.trim();
+            }
+            if (timezone.trim() !== trip.timezone) {
+              patch.timezone = timezone.trim();
+            }
+            if (inactivityDays !== trip.inactivity_reminder_days) {
+              patch.inactivity_reminder_days = inactivityDays;
+            }
+
             void run(
               "settings",
-              () =>
-                updateTrip(groupId, trip.id, {
-                  name: name.trim(),
-                  timezone: timezone.trim(),
-                }),
+              () => updateTrip(groupId, trip.id, patch),
               (updated) => {
                 setName(updated.trip.name);
                 setTimezone(updated.trip.timezone);
+                setInactivityDays(updated.trip.inactivity_reminder_days);
                 onTripUpdated(updated, "Настройки поездки сохранены.");
               },
             );
@@ -185,6 +256,34 @@ export function TripSettingsScreen({
               </p>
             )}
 
+            <div class="field inline-divider">
+              <span class="field-label">Напомнить о простое</span>
+              <div
+                class="chips"
+                role="group"
+                aria-label="Напомнить о простое"
+              >
+                {reminderOptions.map((days) => (
+                  <button
+                    key={days}
+                    type="button"
+                    class="chip"
+                    aria-pressed={inactivityDays === days}
+                    onClick={() => {
+                      hapticImpact();
+                      setInactivityDays(days);
+                      if (error?.action === "settings") setError(null);
+                    }}
+                  >
+                    {formatReminderOption(days)}
+                  </button>
+                ))}
+              </div>
+              <span class="field-help">
+                Один раз тихо напомнит в чат, если нет новых трат.
+              </span>
+            </div>
+
             {error?.action === "settings" && (
               <div class="alert-error" role="alert">
                 {error.message}
@@ -209,9 +308,42 @@ export function TripSettingsScreen({
             Поездка перейдёт в архив, а добавление и изменение трат закроется.
           </p>
 
+          {reviewExpenses.length > 0 && (
+            <div class="alert-warn stack-sm" role="status">
+              <strong>
+                Трат с пометкой «Уточнить»: {reviewExpenses.length}
+              </strong>
+              <ul class="review-summary-list">
+                {reviewExpenses.slice(0, 5).map((expense) => (
+                  <li class="review-summary-item" key={expense.id}>
+                    <span>{expense.description}</span>
+                    <strong>{formatRubles(expense.amount_kopecks)}</strong>
+                  </li>
+                ))}
+                {reviewExpenses.length > 5 && (
+                  <li class="review-summary-more">
+                    …и ещё {reviewExpenses.length - 5}
+                  </li>
+                )}
+              </ul>
+              <button
+                type="button"
+                class="btn btn-warn-soft btn-sm btn-block"
+                disabled={busy !== null}
+                onClick={onReviewExpenses}
+              >
+                Разобрать траты
+              </button>
+            </div>
+          )}
+
           {confirmClose ? (
             <div class="alert-warn stack-sm">
-              <strong>Завершить поездку «{trip.name}»?</strong>
+              <strong>
+                {reviewExpenses.length > 0
+                  ? `Всё равно завершить поездку «${trip.name}»?`
+                  : `Завершить поездку «${trip.name}»?`}
+              </strong>
               <div class="button-row">
                 <button
                   type="button"
@@ -228,12 +360,17 @@ export function TripSettingsScreen({
                   onClick={() =>
                     void run(
                       "close",
-                      () => closeTrip(groupId, trip.id),
+                      () =>
+                        closeTrip(groupId, trip.id, {
+                          force: reviewExpenses.length > 0,
+                        }),
                       onTripClosed,
                     )
                   }
                 >
-                  Да, завершить
+                  {reviewExpenses.length > 0
+                    ? "Всё равно завершить"
+                    : "Да, завершить"}
                 </button>
               </div>
             </div>
