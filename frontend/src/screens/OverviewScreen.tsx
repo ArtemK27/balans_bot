@@ -21,6 +21,7 @@ interface OverviewScreenProps {
   tripDetail: TripDetailResponse | null;
   busy: boolean;
   onOpenAddExpense: () => void;
+  onOpenSettings: () => void;
   onJoinTrip: (req: JoinTripRequest) => Promise<void>;
   onCreateTrip: (req: CreateTripRequest) => Promise<void>;
   onToast: (msg: string) => void;
@@ -210,19 +211,46 @@ export function OverviewScreen(props: OverviewScreenProps) {
         <div class="hero-header wrap">
           <h1 class="hero-title">{tripDetail.trip.name}</h1>
 
-          <span
-            class={
-              active
-                ? "badge badge-success"
-                : "badge badge-muted"
-            }
-          >
-            {active
-              ? "Участвую"
-              : me
-                ? "Участие завершено"
-                : "Не участвую"}
-          </span>
+          <div class="hero-header-right">
+            <span
+              class={
+                active
+                  ? "badge badge-success"
+                  : "badge badge-muted"
+              }
+            >
+              {active
+                ? "Участвую"
+                : me
+                  ? "Участие завершено"
+                  : "Не участвую"}
+            </span>
+
+            {bootstrap.viewer.is_admin && (
+              <button
+                type="button"
+                class="hero-settings-btn"
+                aria-label="Настройки поездки"
+                disabled={busy}
+                onClick={props.onOpenSettings}
+              >
+                <svg
+                  width="17"
+                  height="17"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <circle cx="12" cy="12" r="3" />
+                  <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" />
+                </svg>
+              </button>
+            )}
+          </div>
         </div>
 
         <div>
@@ -510,13 +538,7 @@ export function OverviewScreen(props: OverviewScreenProps) {
                   </div>
 
                   <div class="row-meta">
-                    <span class="nowrap-chunk">
-                      Оплачено {formatRubles(member.paid_kopecks)}
-                    </span>
-                    {" · "}
-                    <span class="nowrap-chunk">
-                      доля {formatRubles(member.share_kopecks)}
-                    </span>
+                    Доля {formatRubles(member.share_kopecks)}
                   </div>
                 </div>
 

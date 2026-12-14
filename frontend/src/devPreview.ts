@@ -257,8 +257,8 @@ function applyPreviewTheme(mode: "dark" | "light"): void {
     }
     html.dev-preview .screen,
     html.dev-preview .page {
-      gap: 14px;
-      padding-top: 10px;
+      gap: 20px;
+      padding-top: 12px;
     }
     html.dev-preview .card:not(.card-flat) {
       padding: 13px 14px;

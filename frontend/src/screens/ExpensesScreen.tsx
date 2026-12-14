@@ -677,15 +677,8 @@ export function ExpensesScreen(props: ExpensesScreenProps) {
 
                       {open && (
                         <div class="stack expense-details" id={detailsId}>
-                          <div class="stack-sm">
-                            <div class="section-heading">
-                              <h3 class="section-title" style={{ marginInline: 0 }}>
-                                Распределение · {splitModeLabels[expense.split_mode]}
-                              </h3>
-                            </div>
-
-                            <div style={{ overflowX: "auto" }}>
-                              <table class="alloc-table">
+                          <div style={{ overflowX: "auto" }}>
+                            <table class="alloc-table">
                                 <caption class="sr-only">
                                   Распределение траты
                                   {" "}
@@ -750,7 +743,6 @@ export function ExpensesScreen(props: ExpensesScreenProps) {
                                 </tfoot>
                               </table>
                             </div>
-                          </div>
 
                           {expense.has_receipt_photo && (
                             <button

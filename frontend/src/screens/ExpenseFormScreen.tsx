@@ -16,6 +16,7 @@ import {
   allocateByWeights,
   dateTimeLocalToTimestamp,
   formatPersons,
+  formatPersonsLabel,
   formatRubles,
   formatTimestamp,
   generateUuid,
@@ -524,7 +525,7 @@ function ExpenseEditor(props: ExpenseFormScreenProps) {
   const [serverError, setServerError] = useState("");
   const [confirmReset, setConfirmReset] = useState(false);
   const [saved, setSaved] = useState(false);
-  const [showMetaFields, setShowMetaFields] = useState(false);
+  const [showDateField, setShowDateField] = useState(false);
 
   const lock = useRef(false);
   const mounted = useRef(true);
@@ -709,13 +710,14 @@ function ExpenseEditor(props: ExpenseFormScreenProps) {
   const payer = members.find((member) => member.id === form.payerId);
   const exact = form.mode === "exact_amounts";
   const remaining = amount === null ? null : amount - distribution.exactTotal;
-  const metaExpanded = showMetaFields || !payer || spentAt === null;
+  const dateExpanded = showDateField || spentAt === null;
   const hasCustomDate =
     !!baseExpense || form.dateTime !== initial.dateTime;
   const dateSummary =
     hasCustomDate && spentAt !== null
       ? formatTimestamp(spentAt, trip.timezone)
       : "Сейчас";
+  const hasPreview = Object.keys(distribution.allocations).length > 0;
 
   const editable =
     trip.status === "active" &&
@@ -1021,83 +1023,89 @@ function ExpenseEditor(props: ExpenseFormScreenProps) {
                 <span class="field-error">Введите описание траты.</span>
               )}
             </label>
-          </div>
 
-          <div class="meta-summary-row">
-            <span class="meta-summary-text">
-              Платит{" "}
-              <strong>{payer ? payer.display_name : "не выбран"}</strong>
-              {" · "}
-              {dateSummary}
-            </span>
+            <div class="field">
+              <span class="field-label">Кто оплатил</span>
+              <div
+                class="payer-chips"
+                role="group"
+                aria-label="Кто оплатил"
+              >
+                {members.map((member) => (
+                  <button
+                    key={member.id}
+                    type="button"
+                    class="chip"
+                    aria-pressed={form.payerId === member.id}
+                    onClick={() => {
+                      hapticImpact();
+                      change({ payerId: member.id });
+                    }}
+                  >
+                    {member.display_name}
+                    {member.id === viewerId ? " (вы)" : ""}
+                    {!member.is_active ? " · вышел" : ""}
+                  </button>
+                ))}
+              </div>
 
-            <button
-              type="button"
-              class="btn btn-link btn-sm"
-              aria-expanded={metaExpanded}
-              onClick={() => setShowMetaFields((value) => !value)}
-            >
-              {metaExpanded ? "Скрыть" : "Изменить"}
-            </button>
-          </div>
-
-          {metaExpanded && (
-            <div class="card stack">
-              <label class="field">
-                <span>Кто оплатил</span>
-                <select
-                  value={form.payerId === null ? "" : String(form.payerId)}
-                  onChange={(event) =>
-                    change({
-                      payerId: event.currentTarget.value
-                        ? Number(event.currentTarget.value)
-                        : null,
-                    })
-                  }
-                >
-                  <option value="">Выберите плательщика</option>
-                  {members.map((member) => (
-                    <option key={member.id} value={member.id}>
-                      {member.display_name}
-                      {member.id === viewerId ? " (вы)" : ""}
-                      {!member.is_active ? " · вышел" : ""}
-                    </option>
-                  ))}
-                </select>
-
-                {payer && payer.id !== viewerId && (
-                  <span class="field-hint">
-                    Будет отмечено: внёс(ла) за {payer.display_name}
-                  </span>
-                )}
-
-                {!payer && (
-                  <span class="field-error">
-                    {members.length === 0
-                      ? "Сначала добавьте участников поездки."
-                      : "Выберите, кто оплатил трату."}
-                  </span>
-                )}
-              </label>
-
-              <label class="field">
-                <span>Дата и время · {trip.timezone}</span>
-                <input
-                  type="datetime-local"
-                  value={form.dateTime}
-                  aria-invalid={spentAt === null}
-                  onInput={(event) =>
-                    change({ dateTime: event.currentTarget.value })
-                  }
-                />
-                {spentAt === null && (
-                  <span class="field-error">
-                    Проверьте дату и время в часовом поясе поездки.
-                  </span>
-                )}
-              </label>
+              {!payer && (
+                <span class="field-error">
+                  {members.length === 0
+                    ? "Сначала добавьте участников поездки."
+                    : "Выберите, кто оплатил трату."}
+                </span>
+              )}
             </div>
-          )}
+
+            <div class="inline-divider">
+              {dateExpanded ? (
+                <div class="field">
+                  <div class="time-inline-row">
+                    <span class="field-label">
+                      Время <small class="muted">· {trip.timezone}</small>
+                    </span>
+                    {spentAt !== null && (
+                      <button
+                        type="button"
+                        class="btn btn-link btn-sm"
+                        onClick={() => setShowDateField(false)}
+                      >
+                        Готово
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    type="datetime-local"
+                    aria-label={`Дата и время (${trip.timezone})`}
+                    value={form.dateTime}
+                    aria-invalid={spentAt === null}
+                    onInput={(event) =>
+                      change({ dateTime: event.currentTarget.value })
+                    }
+                  />
+                  {spentAt === null && (
+                    <span class="field-error">
+                      Проверьте дату и время в часовом поясе поездки.
+                    </span>
+                  )}
+                </div>
+              ) : (
+                <div class="time-inline-row">
+                  <span class="time-inline-label">
+                    Время · <strong>{dateSummary}</strong>
+                  </span>
+                  <button
+                    type="button"
+                    class="btn btn-link btn-sm"
+                    onClick={() => setShowDateField(true)}
+                  >
+                    Изменить
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
 
           <div class="card stack">
             <h2 class="card-title">Как разделить</h2>
@@ -1118,10 +1126,9 @@ function ExpenseEditor(props: ExpenseFormScreenProps) {
               ))}
             </div>
 
-            {form.mode === "by_family_auto" && (
+            {form.mode === "by_family_auto" && !hasPreview && (
               <p class="hint">
-                По размеру каждой семьи на момент траты.
-                Активных семей — {Object.keys(activeResult.weights).length}.
+                Разделится по числу человек в активных семьях ({Object.keys(activeResult.weights).length}).
               </p>
             )}
 
@@ -1292,13 +1299,9 @@ function ExpenseEditor(props: ExpenseFormScreenProps) {
             {distribution.error && spentAt !== null && (
               <div class="alert-warn" role="alert">{distribution.error}</div>
             )}
-          </div>
 
-          {Object.keys(distribution.allocations).length > 0 && (
-            <div class="card stack-sm">
-              <h2 class="card-title">Предпросмотр распределения</h2>
-
-              <div class="live-preview" aria-live="polite">
+            {hasPreview && (
+              <div class="inline-preview" aria-live="polite">
                 {members.map((member) => {
                   const allocation = distribution.allocations[member.id];
 
@@ -1306,13 +1309,20 @@ function ExpenseEditor(props: ExpenseFormScreenProps) {
                     return null;
                   }
 
+                  const isFamilyWeightMode =
+                    form.mode === "by_family_auto" ||
+                    (form.mode === "selected" && form.selectedMode === "family");
+
                   return (
                     <div key={member.id} class="preview-row">
                       <span>
                         {member.display_name}
                         {!exact && (
                           <small class="muted">
-                            {" "}· {formatPersons(distribution.weights[member.id])}
+                            {" "}·{" "}
+                            {isFamilyWeightMode
+                              ? formatPersonsLabel(distribution.weights[member.id])
+                              : formatPersons(distribution.weights[member.id])}
                           </small>
                         )}
                       </span>
@@ -1332,16 +1342,15 @@ function ExpenseEditor(props: ExpenseFormScreenProps) {
                     )}
                   </strong>
                 </div>
-              </div>
 
-              {pending && pending.split_mode === "by_family_auto" && (
-                <p class="hint">
-                  При повторе автоматического распределения доли пересчитаются
-                  по текущим периодам участия на дату траты.
-                </p>
-              )}
-            </div>
-          )}
+                {pending && pending.split_mode === "by_family_auto" && (
+                  <p class="hint">
+                    При повторе доли пересчитаются по периодам на дату траты.
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
         </fieldset>
 
         {serverError && (

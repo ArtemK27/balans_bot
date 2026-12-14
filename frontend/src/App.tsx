@@ -28,6 +28,7 @@ import { ExpensesScreen } from "./screens/ExpensesScreen";
 import { ExpenseFormScreen } from "./screens/ExpenseFormScreen";
 import { MembersScreen } from "./screens/MembersScreen";
 import { ArchiveScreen } from "./screens/ArchiveScreen";
+import { TripSettingsScreen } from "./screens/TripSettingsScreen";
 
 const tabs = [
   [
@@ -153,6 +154,8 @@ function GroupApp({ groupId, expenseId }: GroupAppProps) {
   const [form, setForm] = useState<ExpenseFormState | null>(null);
   const [formDirty, setFormDirty] = useState(false);
   const [formBusy, setFormBusy] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsBusy, setSettingsBusy] = useState(false);
   const [busy, setBusy] = useState(false);
 
   const mutationLock = useRef(false);
@@ -239,22 +242,36 @@ function GroupApp({ groupId, expenseId }: GroupAppProps) {
     setForm(null);
   }, []);
 
+  const closeSettings = useCallback((): void => {
+    setSettingsBusy(false);
+    setSettingsOpen(false);
+  }, []);
+
   useEffect(() => {
-    setBackButton(form !== null, () => {
-      if (formBusy) {
+    const overlayActive = form !== null || settingsOpen;
+
+    setBackButton(overlayActive, () => {
+      if (form !== null) {
+        if (formBusy) {
+          return;
+        }
+
+        if (
+          !formDirty ||
+          window.confirm("Выйти без сохранения изменений?")
+        ) {
+          closeForm();
+        }
         return;
       }
 
-      if (
-        !formDirty ||
-        window.confirm("Выйти без сохранения изменений?")
-      ) {
-        closeForm();
+      if (settingsOpen && !settingsBusy) {
+        closeSettings();
       }
     });
 
     return () => setBackButton(false);
-  }, [form, formDirty, formBusy, closeForm]);
+  }, [form, formDirty, formBusy, closeForm, settingsOpen, settingsBusy, closeSettings]);
 
   useEffect(() => {
     setClosingConfirmation(form !== null && formDirty);
@@ -292,6 +309,7 @@ function GroupApp({ groupId, expenseId }: GroupAppProps) {
 
     if (!active) {
       closeForm();
+      closeSettings();
       setInitialExpenseId(null);
       setTab("archive");
     }
@@ -461,17 +479,29 @@ function GroupApp({ groupId, expenseId }: GroupAppProps) {
     }
   }
 
+  function openSettings(): void {
+    if (mutationLock.current || !detail || !bootstrap.viewer.is_admin) {
+      return;
+    }
+
+    setSettingsOpen(true);
+    window.scrollTo(0, 0);
+  }
+
   function navigate(next: Tab): void {
     if (mutationLock.current) {
       return;
     }
 
+    setSettingsOpen(false);
     setTab(next);
     window.scrollTo(0, 0);
   }
 
+  const hideBottomNav = form !== null || (settingsOpen && detail !== null);
+
   return (
-    <div class={form ? "app-shell no-nav" : "app-shell"}>
+    <div class={hideBottomNav ? "app-shell no-nav" : "app-shell"}>
       {form && detail ? (
         <ExpenseFormScreen
           key={form.editing?.version ?? "create"}
@@ -489,14 +519,24 @@ function GroupApp({ groupId, expenseId }: GroupAppProps) {
           onBusyChange={setFormBusy}
           onToast={notify}
         />
-      ) : tab === "members" ? (
-        <MembersScreen
-          bootstrap={bootstrap}
+      ) : settingsOpen && detail && bootstrap.viewer.is_admin ? (
+        <TripSettingsScreen
+          key={detail.trip.id}
+          groupId={groupId}
           tripDetail={detail}
           onTripUpdated={applyTrip}
           onTripClosed={(updated) => {
             applyTrip(updated, "Поездка закрыта");
           }}
+          onClose={closeSettings}
+          onBusyChange={setSettingsBusy}
+          onToast={notify}
+        />
+      ) : tab === "members" ? (
+        <MembersScreen
+          bootstrap={bootstrap}
+          tripDetail={detail}
+          onTripUpdated={applyTrip}
           onTripCreated={(updated) => {
             applyTrip(updated, "Поездка создана");
             navigate("overview");
@@ -540,6 +580,7 @@ function GroupApp({ groupId, expenseId }: GroupAppProps) {
           tripDetail={detail}
           busy={busy}
           onOpenAddExpense={openAddExpense}
+          onOpenSettings={openSettings}
           onNavigateTab={navigate}
           onToast={notify}
           onJoinTrip={(request) =>
@@ -559,7 +600,7 @@ function GroupApp({ groupId, expenseId }: GroupAppProps) {
         />
       )}
 
-      {!form && (
+      {!hideBottomNav && (
         <nav class="bottom-nav" aria-label="Разделы">
           <div class="bottom-nav-inner">
             {tabs.map(([id, label, path]) => (
