@@ -15,9 +15,11 @@ import type {
 } from "../types";
 
 import {
+  formatDayKey,
+  formatDayLabel,
   formatPersons,
   formatRubles,
-  formatTimestamp,
+  formatTime,
 } from "../utils/money";
 
 interface ExpensesScreenProps {
@@ -273,6 +275,47 @@ export function ExpensesScreen(props: ExpensesScreenProps) {
       );
   }, [expenses, payer, query]);
 
+  const filteredTotal = useMemo(
+    () =>
+      filtered.reduce(
+        (sum, expense) => sum + expense.amount_kopecks,
+        0,
+      ),
+    [filtered],
+  );
+
+  const groupedByDay = useMemo(() => {
+    const nowTs = Math.floor(Date.now() / 1000);
+    const groups: Array<{
+      key: string;
+      label: string;
+      totalKopecks: number;
+      items: ExpenseDTO[];
+    }> = [];
+    const byKey = new Map<string, (typeof groups)[number]>();
+
+    for (const expense of filtered) {
+      const key = formatDayKey(expense.spent_at, trip.timezone);
+      let group = byKey.get(key);
+
+      if (!group) {
+        group = {
+          key,
+          label: formatDayLabel(expense.spent_at, trip.timezone, nowTs),
+          totalKopecks: 0,
+          items: [],
+        };
+        byKey.set(key, group);
+        groups.push(group);
+      }
+
+      group.totalKopecks += expense.amount_kopecks;
+      group.items.push(expense);
+    }
+
+    return groups;
+  }, [filtered, trip.timezone]);
+
   useLayoutEffect(() => {
     if (initialExpenseId === null) {
       return;
@@ -377,19 +420,66 @@ export function ExpensesScreen(props: ExpensesScreenProps) {
         </button>
       </header>
 
-      <div class="stack-sm">
-        <input
-          type="search"
-          style={{ fontSize: "16px" }}
-          placeholder="Поиск по описанию"
-          aria-label="Поиск по описанию"
-          autoComplete="off"
-          value={query}
-          onInput={(event) => {
-            setQuery(event.currentTarget.value);
-            toggle(null);
-          }}
-        />
+      <div class="expenses-controls">
+        <div
+          class={
+            query.length > 0
+              ? "search-field has-clear"
+              : "search-field"
+          }
+        >
+          <svg
+            class="search-field-icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <circle cx="11" cy="11" r="7" />
+            <path d="m20 20-3.5-3.5" />
+          </svg>
+
+          <input
+            type="search"
+            placeholder="Поиск по описанию"
+            aria-label="Поиск по описанию"
+            autoComplete="off"
+            value={query}
+            onInput={(event) => {
+              setQuery(event.currentTarget.value);
+              toggle(null);
+            }}
+          />
+
+          {query.length > 0 && (
+            <button
+              type="button"
+              class="search-clear"
+              aria-label="Очистить поиск"
+              onClick={() => {
+                setQuery("");
+                toggle(null);
+              }}
+            >
+              <svg
+                width="16"
+                height="16"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M18 6 6 18M6 6l12 12" />
+              </svg>
+            </button>
+          )}
+        </div>
 
         <div
           class="chips-scroll"
@@ -417,25 +507,28 @@ export function ExpensesScreen(props: ExpensesScreenProps) {
             </button>
           ))}
         </div>
+
+        {(query.trim() || payer !== null) && (
+          <div class="section-heading">
+            <span class="hint text-small" role="status">
+              Найдено {filtered.length} из {expenses.length}
+              {filtered.length > 0
+                ? ` · ${formatRubles(filteredTotal)}`
+                : ""}
+            </span>
+
+            <button
+              type="button"
+              class="btn btn-link btn-sm"
+              onClick={resetFilters}
+            >
+              Сбросить
+            </button>
+          </div>
+        )}
       </div>
 
-      {(query.trim() || payer !== null) && (
-        <div class="section-heading">
-          <span class="hint text-small" role="status">
-            Найдено {filtered.length} из {expenses.length}
-          </span>
-
-          <button
-            type="button"
-            class="btn btn-link"
-            onClick={resetFilters}
-          >
-            Сбросить
-          </button>
-        </div>
-      )}
-
-      {filtered.length === 0 && (
+      {filtered.length === 0 ? (
         <section class="card stack text-center">
           <h2 class="card-title">
             {expenses.length
@@ -461,266 +554,279 @@ export function ExpensesScreen(props: ExpensesScreenProps) {
             </button>
           )}
         </section>
-      )}
-
-      {filtered.map((expense) => {
-        const open = expanded === expense.id;
-        const member = people.get(expense.payer_member_id);
-
-        const createdForAnother =
-          member !== undefined &&
-          member.user_id !== expense.created_by_user_id;
-
-        const detailsId = `expense-details-${expense.id}`;
-
-        return (
-          <article
-            class="card stack-sm"
-            key={expense.id}
-          >
-            <button
-              type="button"
-              class="row"
-              ref={
-                initialExpenseId === expense.id
-                  ? target
-                  : undefined
-              }
-              aria-expanded={open}
-              aria-controls={open ? detailsId : undefined}
-              style={{
-                scrollMarginTop: "calc(var(--safe-top) + 16px)",
-              }}
-              onClick={() => toggle(open ? null : expense.id)}
-            >
-              <span class="row-main">
-                <span class="expense-top">
-                  <span class="expense-description">
-                    {expense.description || "Без описания"}
-                  </span>
-
-                  <span class="amount">
-                    {formatRubles(expense.amount_kopecks)}
-                  </span>
+      ) : (
+        <div class="expense-days">
+          {groupedByDay.map((group) => (
+            <section class="expense-day-group" key={group.key}>
+              <div class="expense-group-header">
+                <h2 class="expense-group-title">{group.label}</h2>
+                <span class="expense-group-total">
+                  {formatRubles(group.totalKopecks)}
                 </span>
+              </div>
 
-                <span class="expense-subrow">
-                  <span class="row-meta" style={{ marginTop: 0 }}>
-                    {expense.payer_name}
-                    {" · "}
-                    <span class="expense-date">
-                      {formatTimestamp(
-                        expense.spent_at,
-                        trip.timezone,
-                      )}
-                    </span>
-                  </span>
+              <div class="cards-list">
+                {group.items.map((expense) => {
+                  const open = expanded === expense.id;
+                  const member = people.get(expense.payer_member_id);
 
-                  {expense.split_mode !== "by_family_auto" && (
-                    <span class="badge badge-info badge-xs">
-                      {splitModeLabels[expense.split_mode]}
-                    </span>
-                  )}
+                  const createdForAnother =
+                    member !== undefined &&
+                    member.user_id !== expense.created_by_user_id;
 
-                  {expense.has_receipt_photo && (
-                    <span class="badge badge-muted badge-xs">
-                      Чек
-                    </span>
-                  )}
+                  const detailsId = `expense-details-${expense.id}`;
 
-                  {createdForAnother && (
-                    <span class="badge badge-warn badge-xs">
-                      внёс {expense.creator_name}
-                    </span>
-                  )}
-                </span>
-              </span>
-
-              <span class="row-chevron" aria-hidden="true">
-                <svg
-                  width="18"
-                  height="18"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="2"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                >
-                  <path
-                    d={
-                      open
-                        ? "M6 15l6-6 6 6"
-                        : "M6 9l6 6 6-6"
-                    }
-                  />
-                </svg>
-              </span>
-            </button>
-
-            {open && (
-              <div class="stack expense-details" id={detailsId}>
-                <div class="stack-sm">
-                  <div class="section-heading">
-                    <h3 class="section-title" style={{ marginInline: 0 }}>
-                      Распределение · {splitModeLabels[expense.split_mode]}
-                    </h3>
-                  </div>
-
-                  <div style={{ overflowX: "auto" }}>
-                    <table
-                      class="w-full text-small"
-                      style={{
-                        borderSpacing: "4px 5px",
-                        textAlign: "left",
-                      }}
+                  return (
+                    <article
+                      class="card stack-sm"
+                      key={expense.id}
                     >
-                      <caption class="sr-only">
-                        Распределение траты
-                        {" "}
-                        {expense.description}
-                      </caption>
+                      <button
+                        type="button"
+                        class="row"
+                        ref={
+                          initialExpenseId === expense.id
+                            ? target
+                            : undefined
+                        }
+                        aria-expanded={open}
+                        aria-controls={open ? detailsId : undefined}
+                        style={{
+                          scrollMarginTop: "calc(var(--safe-top) + 16px)",
+                        }}
+                        onClick={() => toggle(open ? null : expense.id)}
+                      >
+                        <span class="row-main">
+                          <span class="expense-top">
+                            <span class="expense-description">
+                              {expense.description || "Без описания"}
+                            </span>
 
-                      <thead>
-                        <tr class="hint">
-                          <th scope="col">Семья</th>
+                            <span class="amount">
+                              {formatRubles(expense.amount_kopecks)}
+                            </span>
+                          </span>
 
-                          <th scope="col" class="text-right">
-                            Вес
-                          </th>
+                          <span class="expense-subrow">
+                            <span class="row-meta" style={{ marginTop: 0 }}>
+                              {expense.payer_name}
+                              {" · "}
+                              <span class="expense-date">
+                                {formatTime(
+                                  expense.spent_at,
+                                  trip.timezone,
+                                )}
+                              </span>
+                            </span>
 
-                          <th scope="col" class="text-right">
-                            Сумма
-                          </th>
-                        </tr>
-                      </thead>
+                            {expense.split_mode !== "by_family_auto" && (
+                              <span class="badge badge-info badge-xs">
+                                {splitModeLabels[expense.split_mode]}
+                              </span>
+                            )}
 
-                      <tbody>
-                        {Object.entries(expense.allocations).map(
-                          ([key, amount]) => {
-                            const memberId = Number(key);
-                            const recipient = people.get(memberId);
+                            {expense.has_receipt_photo && (
+                              <span class="badge badge-receipt badge-xs">
+                                <svg
+                                  width="11"
+                                  height="11"
+                                  viewBox="0 0 24 24"
+                                  fill="none"
+                                  stroke="currentColor"
+                                  stroke-width="2"
+                                  stroke-linecap="round"
+                                  stroke-linejoin="round"
+                                  aria-hidden="true"
+                                >
+                                  <path d="M5 3h14v18l-3.5-2-3.5 2-3.5-2L5 21Z" />
+                                  <path d="M9 8h6M9 12h4" />
+                                </svg>
+                                Чек
+                              </span>
+                            )}
 
-                            const weight =
-                              expense.weights_x100[memberId];
+                            {createdForAnother && (
+                              <span class="badge badge-warn badge-xs">
+                                внёс {expense.creator_name}
+                              </span>
+                            )}
+                          </span>
+                        </span>
 
-                            return (
-                              <tr key={memberId}>
-                                <th
-                                  scope="row"
-                                  style={{
-                                    fontWeight: 500,
-                                    overflowWrap: "anywhere",
+                        <span class="row-chevron" aria-hidden="true">
+                          <svg
+                            width="18"
+                            height="18"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-width="2"
+                            stroke-linecap="round"
+                            stroke-linejoin="round"
+                          >
+                            <path
+                              d={
+                                open
+                                  ? "M6 15l6-6 6 6"
+                                  : "M6 9l6 6 6-6"
+                              }
+                            />
+                          </svg>
+                        </span>
+                      </button>
+
+                      {open && (
+                        <div class="stack expense-details" id={detailsId}>
+                          <div class="stack-sm">
+                            <div class="section-heading">
+                              <h3 class="section-title" style={{ marginInline: 0 }}>
+                                Распределение · {splitModeLabels[expense.split_mode]}
+                              </h3>
+                            </div>
+
+                            <div style={{ overflowX: "auto" }}>
+                              <table class="alloc-table">
+                                <caption class="sr-only">
+                                  Распределение траты
+                                  {" "}
+                                  {expense.description}
+                                </caption>
+
+                                <thead>
+                                  <tr>
+                                    <th scope="col">Семья</th>
+
+                                    <th scope="col" class="text-right">
+                                      Доля
+                                    </th>
+
+                                    <th scope="col" class="text-right">
+                                      Сумма
+                                    </th>
+                                  </tr>
+                                </thead>
+
+                                <tbody>
+                                  {Object.entries(expense.allocations).map(
+                                    ([key, amount]) => {
+                                      const memberId = Number(key);
+                                      const recipient = people.get(memberId);
+
+                                      const weight =
+                                        expense.weights_x100[memberId];
+
+                                      return (
+                                        <tr key={memberId}>
+                                          <th scope="row">
+                                            {recipient?.display_name ??
+                                              `Семья №${memberId}`}
+                                          </th>
+
+                                          <td class="text-right">
+                                            {weight == null
+                                              ? "—"
+                                              : formatPersons(weight)}
+                                          </td>
+
+                                          <td class="text-right amount">
+                                            {formatRubles(amount)}
+                                          </td>
+                                        </tr>
+                                      );
+                                    },
+                                  )}
+                                </tbody>
+
+                                <tfoot>
+                                  <tr>
+                                    <th scope="row" colSpan={2}>
+                                      Итого
+                                    </th>
+
+                                    <td class="text-right amount">
+                                      {formatRubles(expense.amount_kopecks)}
+                                    </td>
+                                  </tr>
+                                </tfoot>
+                              </table>
+                            </div>
+                          </div>
+
+                          {expense.has_receipt_photo && (
+                            <button
+                              type="button"
+                              class="btn btn-secondary btn-block"
+                              disabled={deleting}
+                              onClick={() => setReceipt(expense)}
+                            >
+                              Посмотреть фото чека
+                            </button>
+                          )}
+
+                          {expense.can_edit &&
+                            (confirm === expense ? (
+                              <div class="alert alert-warn stack-sm">
+                                <p>
+                                  Удалить трату на
+                                  {" "}
+                                  {formatRubles(expense.amount_kopecks)}?
+                                </p>
+
+                                <div class="button-row">
+                                  <button
+                                    type="button"
+                                    class="btn btn-secondary"
+                                    disabled={deleting}
+                                    onClick={() => setConfirm(null)}
+                                  >
+                                    Отмена
+                                  </button>
+
+                                  <button
+                                    type="button"
+                                    class="btn btn-danger"
+                                    disabled={deleting}
+                                    onClick={() => {
+                                      void remove(expense);
+                                    }}
+                                  >
+                                    {deleting ? "Удаляем…" : "Да, удалить"}
+                                  </button>
+                                </div>
+                              </div>
+                            ) : (
+                              <div class="button-row">
+                                <button
+                                  type="button"
+                                  class="btn btn-secondary"
+                                  disabled={deleting}
+                                  onClick={() => {
+                                    props.onEditExpense(expense);
                                   }}
                                 >
-                                  {recipient?.display_name ??
-                                    `Семья №${memberId}`}
-                                </th>
+                                  Изменить
+                                </button>
 
-                                <td class="text-right">
-                                  {weight == null
-                                    ? "—"
-                                    : formatPersons(weight)}
-                                </td>
-
-                                <td class="text-right amount">
-                                  {formatRubles(amount)}
-                                </td>
-                              </tr>
-                            );
-                          },
-                        )}
-                      </tbody>
-
-                      <tfoot>
-                        <tr>
-                          <th scope="row" colSpan={2}>
-                            Итого
-                          </th>
-
-                          <td class="text-right amount">
-                            {formatRubles(expense.amount_kopecks)}
-                          </td>
-                        </tr>
-                      </tfoot>
-                    </table>
-                  </div>
-
-                  <p class="hint text-small">
-                    Время поездки · {trip.timezone}
-                  </p>
-                </div>
-
-                {expense.has_receipt_photo && (
-                  <button
-                    type="button"
-                    class="btn btn-secondary btn-block"
-                    disabled={deleting}
-                    onClick={() => setReceipt(expense)}
-                  >
-                    Посмотреть фото чека
-                  </button>
-                )}
-
-                {expense.can_edit &&
-                  (confirm === expense ? (
-                    <div class="alert alert-warn stack-sm">
-                      <p>
-                        Удалить трату на
-                        {" "}
-                        {formatRubles(expense.amount_kopecks)}?
-                      </p>
-
-                      <div class="button-row">
-                        <button
-                          type="button"
-                          class="btn btn-secondary"
-                          disabled={deleting}
-                          onClick={() => setConfirm(null)}
-                        >
-                          Отмена
-                        </button>
-
-                        <button
-                          type="button"
-                          class="btn btn-danger"
-                          disabled={deleting}
-                          onClick={() => {
-                            void remove(expense);
-                          }}
-                        >
-                          {deleting ? "Удаляем…" : "Да, удалить"}
-                        </button>
-                      </div>
-                    </div>
-                  ) : (
-                    <div class="button-row">
-                      <button
-                        type="button"
-                        class="btn btn-secondary"
-                        disabled={deleting}
-                        onClick={() => {
-                          props.onEditExpense(expense);
-                        }}
-                      >
-                        Изменить
-                      </button>
-
-                      <button
-                        type="button"
-                        class="btn btn-danger-light"
-                        disabled={deleting}
-                        onClick={() => setConfirm(expense)}
-                      >
-                        Удалить
-                      </button>
-                    </div>
-                  ))}
+                                <button
+                                  type="button"
+                                  class="btn btn-danger-light"
+                                  disabled={deleting}
+                                  onClick={() => setConfirm(expense)}
+                                >
+                                  Удалить
+                                </button>
+                              </div>
+                            ))}
+                        </div>
+                      )}
+                    </article>
+                  );
+                })}
               </div>
-            )}
-          </article>
-        );
-      })}
+            </section>
+          ))}
+        </div>
+      )}
 
       {receipt && (
         <ReceiptModal

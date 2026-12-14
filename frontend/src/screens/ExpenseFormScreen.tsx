@@ -17,6 +17,7 @@ import {
   dateTimeLocalToTimestamp,
   formatPersons,
   formatRubles,
+  formatTimestamp,
   generateUuid,
   kopecksToInput,
   parseAmountKopecks,
@@ -523,6 +524,7 @@ function ExpenseEditor(props: ExpenseFormScreenProps) {
   const [serverError, setServerError] = useState("");
   const [confirmReset, setConfirmReset] = useState(false);
   const [saved, setSaved] = useState(false);
+  const [showMetaFields, setShowMetaFields] = useState(false);
 
   const lock = useRef(false);
   const mounted = useRef(true);
@@ -707,6 +709,13 @@ function ExpenseEditor(props: ExpenseFormScreenProps) {
   const payer = members.find((member) => member.id === form.payerId);
   const exact = form.mode === "exact_amounts";
   const remaining = amount === null ? null : amount - distribution.exactTotal;
+  const metaExpanded = showMetaFields || !payer || spentAt === null;
+  const hasCustomDate =
+    !!baseExpense || form.dateTime !== initial.dateTime;
+  const dateSummary =
+    hasCustomDate && spentAt !== null
+      ? formatTimestamp(spentAt, trip.timezone)
+      : "Сейчас";
 
   const editable =
     trip.status === "active" &&
@@ -980,28 +989,21 @@ function ExpenseEditor(props: ExpenseFormScreenProps) {
                 type="text"
                 inputMode="decimal"
                 autoComplete="off"
-                placeholder="1200+350 или 5664,50"
+                placeholder="0"
                 maxLength={4096}
                 value={form.amount}
                 aria-invalid={!parsedAmount.ok && form.amount.length > 0}
                 onInput={(event) => change({ amount: event.currentTarget.value })}
               />
-              <span
-                class={
-                  parsedAmount.ok
-                    ? "text-accent"
-                    : form.amount
-                      ? "field-error"
-                      : "field-hint"
-                }
-                aria-live="polite"
-              >
-                {parsedAmount.ok
-                  ? `Итого: ${formatRubles(parsedAmount.value)}`
-                  : form.amount
-                    ? parsedAmount.error
-                    : "Можно сложить несколько сумм через +."}
-              </span>
+              {parsedAmount.ok && form.amount.includes("+") ? (
+                <span class="text-small text-accent" aria-live="polite">
+                  Итого: {formatRubles(parsedAmount.value)}
+                </span>
+              ) : !parsedAmount.ok && form.amount ? (
+                <span class="field-error" aria-live="polite">
+                  {parsedAmount.error}
+                </span>
+              ) : null}
             </label>
 
             <label class="field">
@@ -1019,61 +1021,83 @@ function ExpenseEditor(props: ExpenseFormScreenProps) {
                 <span class="field-error">Введите описание траты.</span>
               )}
             </label>
-
-            <label class="field">
-              <span>Дата и время · {trip.timezone}</span>
-              <input
-                type="datetime-local"
-                value={form.dateTime}
-                aria-invalid={spentAt === null}
-                onInput={(event) =>
-                  change({ dateTime: event.currentTarget.value })
-                }
-              />
-              {spentAt === null && (
-                <span class="field-error">
-                  Проверьте дату и время в часовом поясе поездки.
-                </span>
-              )}
-            </label>
-
-            <label class="field">
-              <span>Кто оплатил</span>
-              <select
-                value={form.payerId === null ? "" : String(form.payerId)}
-                onChange={(event) =>
-                  change({
-                    payerId: event.currentTarget.value
-                      ? Number(event.currentTarget.value)
-                      : null,
-                  })
-                }
-              >
-                <option value="">Выберите плательщика</option>
-                {members.map((member) => (
-                  <option key={member.id} value={member.id}>
-                    {member.display_name}
-                    {member.id === viewerId ? " (вы)" : ""}
-                    {!member.is_active ? " · вышел" : ""}
-                  </option>
-                ))}
-              </select>
-
-              {payer && payer.id !== viewerId && (
-                <span class="field-hint">
-                  Будет отмечено: внёс(ла) за {payer.display_name}
-                </span>
-              )}
-
-              {!payer && (
-                <span class="field-error">
-                  {members.length === 0
-                    ? "Сначала добавьте участников поездки."
-                    : "Выберите, кто оплатил трату."}
-                </span>
-              )}
-            </label>
           </div>
+
+          <div class="meta-summary-row">
+            <span class="meta-summary-text">
+              Платит{" "}
+              <strong>{payer ? payer.display_name : "не выбран"}</strong>
+              {" · "}
+              {dateSummary}
+            </span>
+
+            <button
+              type="button"
+              class="btn btn-link btn-sm"
+              aria-expanded={metaExpanded}
+              onClick={() => setShowMetaFields((value) => !value)}
+            >
+              {metaExpanded ? "Скрыть" : "Изменить"}
+            </button>
+          </div>
+
+          {metaExpanded && (
+            <div class="card stack">
+              <label class="field">
+                <span>Кто оплатил</span>
+                <select
+                  value={form.payerId === null ? "" : String(form.payerId)}
+                  onChange={(event) =>
+                    change({
+                      payerId: event.currentTarget.value
+                        ? Number(event.currentTarget.value)
+                        : null,
+                    })
+                  }
+                >
+                  <option value="">Выберите плательщика</option>
+                  {members.map((member) => (
+                    <option key={member.id} value={member.id}>
+                      {member.display_name}
+                      {member.id === viewerId ? " (вы)" : ""}
+                      {!member.is_active ? " · вышел" : ""}
+                    </option>
+                  ))}
+                </select>
+
+                {payer && payer.id !== viewerId && (
+                  <span class="field-hint">
+                    Будет отмечено: внёс(ла) за {payer.display_name}
+                  </span>
+                )}
+
+                {!payer && (
+                  <span class="field-error">
+                    {members.length === 0
+                      ? "Сначала добавьте участников поездки."
+                      : "Выберите, кто оплатил трату."}
+                  </span>
+                )}
+              </label>
+
+              <label class="field">
+                <span>Дата и время · {trip.timezone}</span>
+                <input
+                  type="datetime-local"
+                  value={form.dateTime}
+                  aria-invalid={spentAt === null}
+                  onInput={(event) =>
+                    change({ dateTime: event.currentTarget.value })
+                  }
+                />
+                {spentAt === null && (
+                  <span class="field-error">
+                    Проверьте дату и время в часовом поясе поездки.
+                  </span>
+                )}
+              </label>
+            </div>
+          )}
 
           <div class="card stack">
             <h2 class="card-title">Как разделить</h2>
@@ -1270,67 +1294,54 @@ function ExpenseEditor(props: ExpenseFormScreenProps) {
             )}
           </div>
 
-          <div class="card stack-sm">
-            <h2 class="card-title">Предпросмотр распределения</h2>
+          {Object.keys(distribution.allocations).length > 0 && (
+            <div class="card stack-sm">
+              <h2 class="card-title">Предпросмотр распределения</h2>
 
-            <div class="live-preview" aria-live="polite">
-              {Object.keys(distribution.allocations).length === 0 ? (
+              <div class="live-preview" aria-live="polite">
+                {members.map((member) => {
+                  const allocation = distribution.allocations[member.id];
+
+                  if (allocation === undefined) {
+                    return null;
+                  }
+
+                  return (
+                    <div key={member.id} class="preview-row">
+                      <span>
+                        {member.display_name}
+                        {!exact && (
+                          <small class="muted">
+                            {" "}· {formatPersons(distribution.weights[member.id])}
+                          </small>
+                        )}
+                      </span>
+                      <strong>{formatRubles(allocation)}</strong>
+                    </div>
+                  );
+                })}
+
+                <div class="preview-total">
+                  <span>Итого</span>
+                  <strong>
+                    {formatRubles(
+                      Object.values(distribution.allocations).reduce(
+                        (sum, value) => sum + value,
+                        0,
+                      ),
+                    )}
+                  </strong>
+                </div>
+              </div>
+
+              {pending && pending.split_mode === "by_family_auto" && (
                 <p class="hint">
-                  Укажите сумму и выберите семьи для расчёта.
+                  При повторе автоматического распределения доли пересчитаются
+                  по текущим периодам участия на дату траты.
                 </p>
-              ) : (
-                <>
-                  {members.map((member) => {
-                    const allocation = distribution.allocations[member.id];
-
-                    if (allocation === undefined) {
-                      return null;
-                    }
-
-                    return (
-                      <div key={member.id} class="preview-row">
-                        <span>
-                          {member.display_name}
-                          {!exact && (
-                            <small class="muted">
-                              {" "}· {formatPersons(distribution.weights[member.id])}
-                            </small>
-                          )}
-                        </span>
-                        <strong>{formatRubles(allocation)}</strong>
-                      </div>
-                    );
-                  })}
-
-                  <div class="preview-total">
-                    <span>Итого</span>
-                    <strong>
-                      {formatRubles(
-                        Object.values(distribution.allocations).reduce(
-                          (sum, value) => sum + value,
-                          0,
-                        ),
-                      )}
-                    </strong>
-                  </div>
-                </>
               )}
             </div>
-
-            {pending && pending.split_mode === "by_family_auto" && (
-              <p class="hint">
-                При повторе автоматического распределения доли пересчитаются
-                по текущим периодам участия на дату траты.
-              </p>
-            )}
-
-            {!baseExpense && !exact && (
-              <p class="hint">
-                При одинаковых остатках после сохранения отдельные доли
-                могут измениться на одну копейку.
-              </p>
-            )}
-          </div>
+          )}
         </fieldset>
 
         {serverError && (

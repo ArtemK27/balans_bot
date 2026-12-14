@@ -10,7 +10,7 @@ import type {
 } from "../types";
 
 import {
-  formatPersons,
+  formatPersonsLabel,
   formatRubles,
   kopecksToInput,
   parsePersonsX100,
@@ -398,13 +398,22 @@ export function OverviewScreen(props: OverviewScreenProps) {
         </div>
 
         {transfers.length > 0 ? (
-          <>
-            <div class="list">
-              {transfers.map((transfer) => (
+          <div class="list">
+            {transfers.map((transfer) => {
+              const involvesMe =
+                me !== undefined &&
+                (transfer.from_member_id === me.id ||
+                  transfer.to_member_id === me.id);
+
+              return (
                 <button
                   type="button"
                   key={`${transfer.from_member_id}-${transfer.to_member_id}`}
-                  class="row transfer-row"
+                  class={
+                    involvesMe
+                      ? "row transfer-row transfer-row-self"
+                      : "row transfer-row"
+                  }
                   aria-label={
                     `${transfer.from_name} переводит ` +
                     `${transfer.to_name} ` +
@@ -435,18 +444,28 @@ export function OverviewScreen(props: OverviewScreenProps) {
                       {formatRubles(transfer.amount_kopecks)}
                     </span>
 
-                    <span class="text-small text-accent">
+                    <span class="copy-cue">
+                      <svg
+                        width="13"
+                        height="13"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="2"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                        aria-hidden="true"
+                      >
+                        <rect x="9" y="9" width="11" height="11" rx="2" />
+                        <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+                      </svg>
                       Копировать
                     </span>
                   </span>
                 </button>
-              ))}
-            </div>
-
-            <p class="hint text-small">
-              Нажмите на строку, чтобы скопировать сумму.
-            </p>
-          </>
+              );
+            })}
+          </div>
         ) : (
           <div class="card">
             <p class="hint">
@@ -482,16 +501,22 @@ export function OverviewScreen(props: OverviewScreenProps) {
                     {member.id === me?.id && (
                       <span class="badge badge-info badge-xs">вы</span>
                     )}
-                    <span class="badge badge-muted badge-xs">
+                    <span class="member-count-text">
+                      ·{" "}
                       {member.current_persons_x100 === null
                         ? "вышел"
-                        : `×${formatPersons(member.current_persons_x100)}`}
+                        : formatPersonsLabel(member.current_persons_x100)}
                     </span>
                   </div>
 
                   <div class="row-meta">
-                    Оплачено {formatRubles(member.paid_kopecks)} · доля{" "}
-                    {formatRubles(member.share_kopecks)}
+                    <span class="nowrap-chunk">
+                      Оплачено {formatRubles(member.paid_kopecks)}
+                    </span>
+                    {" · "}
+                    <span class="nowrap-chunk">
+                      доля {formatRubles(member.share_kopecks)}
+                    </span>
                   </div>
                 </div>
 
@@ -517,17 +542,6 @@ export function OverviewScreen(props: OverviewScreenProps) {
           </div>
         )}
       </section>
-
-      {hasExpenses && (
-        <button
-          type="button"
-          class="btn btn-secondary btn-block"
-          disabled={busy}
-          onClick={() => onNavigateTab("expenses")}
-        >
-          Все траты · {expenses.length}
-        </button>
-      )}
     </main>
   );
 }

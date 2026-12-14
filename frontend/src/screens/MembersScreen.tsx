@@ -21,6 +21,7 @@ import type {
 import {
   dateTimeLocalToTimestamp,
   formatPersons,
+  formatPersonsLabel,
   formatTimestamp,
   generateUuid,
   parsePersonsX100,
@@ -340,6 +341,7 @@ function MembersContent(props: MembersScreenProps) {
     hasPriorPeriods ? "now" : "trip_start",
   );
   const [editor, setEditor] = useState<MemberDraft | null>(null);
+  const [openPeriods, setOpenPeriods] = useState<Record<number, boolean>>({});
   const [confirmation, setConfirmation] = useState<Confirmation>(null);
   const [busy, setBusy] = useState<Action | null>(null);
   const [error, setError] = useState<{
@@ -710,6 +712,20 @@ function MembersContent(props: MembersScreenProps) {
   const parsedPersons = parsePersonsX100(persons);
   const activeCount = members.filter((member) => member.is_active).length;
 
+  const orderedMembers = detail.viewer_member_id === null
+    ? members
+    : [
+        ...members.filter((member) => member.id === detail.viewer_member_id),
+        ...members.filter((member) => member.id !== detail.viewer_member_id),
+      ];
+
+  function togglePeriods(memberId: number): void {
+    setOpenPeriods((current) => ({
+      ...current,
+      [memberId]: !current[memberId],
+    }));
+  }
+
   return (
     <section class="screen">
       <header class="screen-header">
@@ -719,77 +735,8 @@ function MembersContent(props: MembersScreenProps) {
         </div>
       </header>
 
-      <div class="card stack-sm">
-        {detail.viewer_is_active ? (
-          <>
-            <div class="section-heading">
-              <div>
-                <h2 class="card-title">
-                  {viewer?.display_name ?? bootstrap.viewer.display_name}
-                </h2>
-                <p class="card-subtitle">
-                  Вы участвуете · доля{" "}
-                  <strong>
-                    {viewer?.current_persons_x100 != null
-                      ? formatPersons(viewer.current_persons_x100)
-                      : "активна"}
-                  </strong>
-                </p>
-              </div>
-
-              {confirmation !== "leave" && (
-                <button
-                  type="button"
-                  class="btn btn-danger-light btn-sm"
-                  disabled={busy !== null || editor !== null}
-                  onClick={() => {
-                    clearError("leave");
-                    setConfirmation("leave");
-                    hapticImpact("medium");
-                  }}
-                >
-                  {busy === "leave" ? "Выход…" : "Выйти"}
-                </button>
-              )}
-            </div>
-
-            {confirmation === "leave" && (
-              <div class="alert-warn stack-sm">
-                <strong>Выйти из поездки?</strong>
-                <p>
-                  Новые общие траты не будут начисляться на вашу семью. История
-                  расчётов сохранится.
-                </p>
-                <div class="button-row">
-                  <button
-                    type="button"
-                    class="btn btn-secondary btn-sm"
-                    disabled={busy !== null}
-                    onClick={() => setConfirmation(null)}
-                  >
-                    Остаться
-                  </button>
-                  <button
-                    type="button"
-                    class="btn btn-danger btn-sm"
-                    disabled={busy !== null}
-                    onClick={() =>
-                      void run(
-                        "leave",
-                        () => leaveTrip(groupId, trip.id),
-                        (updated) => onTripUpdated(updated, "Вы вышли из поездки."),
-                      )
-                    }
-                  >
-                    Да, выйти
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {renderError("leave")}
-          </>
-        ) : (
+      {!detail.viewer_is_active && (
+        <div class="card stack-sm">
           <form
             class="stack"
             onSubmit={(event) => {
@@ -879,343 +826,445 @@ function MembersContent(props: MembersScreenProps) {
               </button>
             </fieldset>
           </form>
-        )}
-      </div>
+        </div>
+      )}
 
-      <div class="section stack">
+      <section class="section">
         <div class="section-heading">
           <h2 class="section-title">Семьи</h2>
-          <span class="muted">{activeCount} из {members.length} активны</span>
+          <span class="muted text-small">
+            {activeCount} из {members.length} активны
+          </span>
         </div>
 
-        {members.length === 0 && (
+        {orderedMembers.length === 0 ? (
           <div class="card empty-state">
             <h3>Пока нет участников</h3>
             <p>Присоединитесь к поездке, чтобы начать учёт расходов.</p>
           </div>
-        )}
+        ) : (
+          <div class="cards-list">
+            {orderedMembers.map((member) => {
+              const isMe = member.id === detail.viewer_member_id;
+              const editing = admin && editor?.memberId === member.id;
+              const periodsExpanded = !!openPeriods[member.id];
+              const periodsId = `member-periods-${member.id}`;
 
-        {members.map((member) => {
-          const editing = admin && editor?.memberId === member.id;
-
-          return (
-            <article key={member.id} class="card stack-sm">
-              <div class="section-heading">
-                <div class="grow">
-                  <div class="row-title">
-                    <span>{member.display_name}</span>
-                    {member.id === detail.viewer_member_id && (
-                      <span class="badge badge-info badge-xs">вы</span>
-                    )}
-                    <span
-                      class={`badge badge-xs ${member.is_active ? "badge-active" : "badge-muted"}`}
-                    >
-                      {member.is_active && member.current_persons_x100 !== null
-                        ? `×${formatPersons(member.current_persons_x100)}`
-                        : member.is_active
-                          ? "участвует"
-                          : "вышел"}
-                    </span>
-                  </div>
-                </div>
-
-                {!editing && admin && (
-                  <button
-                    type="button"
-                    class="btn btn-secondary btn-sm"
-                    disabled={busy !== null || editor !== null}
-                    onClick={() => openEditor(member)}
-                  >
-                    Изм.
-                  </button>
-                )}
-              </div>
-
-              {!editing && (
-                <details>
-                  <summary class="row-meta" style={{ cursor: "pointer" }}>
-                    Периоды участия ({member.periods.length})
-                  </summary>
-
-                  <div class="stack-sm" style={{ marginTop: "6px" }}>
-                    <p class="hint text-small">
-                      {trip.timezone} · полуинтервал [начало, конец)
-                    </p>
-
-                    {member.periods.length === 0 && (
-                      <p class="muted text-small">Периодов участия нет.</p>
-                    )}
-
-                    {[...member.periods]
-                      .sort((a, b) => a.start_at - b.start_at)
-                      .map((period) => (
-                        <div key={period.id} class="period-card">
-                          <strong>Доля {formatPersons(period.persons_x100)}</strong>
-                          <p class="text-small">
-                            {formatTimestamp(period.start_at, trip.timezone)}
-                            {" — "}
-                            {period.end_at === null
-                              ? "по н.в."
-                              : formatTimestamp(period.end_at, trip.timezone)}
-                          </p>
-                        </div>
-                      ))}
-                  </div>
-                </details>
-              )}
-
-              {editing && editor && (
-                <form
-                  class="stack"
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    saveMember(member);
-                  }}
+              return (
+                <article
+                  key={member.id}
+                  class={editing ? "card stack-sm" : "card stack-sm member-card"}
                 >
-                  <fieldset class="stack" disabled={busy !== null}>
-                    <label class="field">
-                      <span>Имя семьи</span>
-                      <input
-                        type="text"
-                        maxLength={80}
-                        value={editor.name}
-                        onInput={(event) => {
-                          setEditor({ ...editor, name: event.currentTarget.value });
-                          clearError("member");
-                        }}
-                      />
-                    </label>
-
-                    <p class="hint">
-                      Время поездки — {editor.timezone}. Начало периода включено,
-                      окончание исключено. Соседние периоды могут иметь общую границу.
-                    </p>
-
-                    <div class="alert-info">
-                      Изменение периодов пересчитает общие траты за соответствующие даты.
+                  <div class="section-heading">
+                    <div class="grow">
+                      <div class="row-title">
+                        <span>{member.display_name}</span>
+                        {isMe && (
+                          <span class="badge badge-info badge-xs">вы</span>
+                        )}
+                      </div>
                     </div>
 
-                    {editor.periods.length === 0 && (
-                      <div class="alert-warn">
-                        У семьи нет периодов участия. После сохранения она
-                        не будет участвовать в автоматическом распределении.
-                      </div>
+                    {!editing && admin && (
+                      <button
+                        type="button"
+                        class="btn btn-secondary btn-xs"
+                        disabled={busy !== null || editor !== null}
+                        onClick={() => openEditor(member)}
+                      >
+                        Изм.
+                      </button>
                     )}
+                  </div>
 
-                    {editor.periods.map((period, index) => {
-                      const parsed = parsePersonsX100(period.persons);
+                  {!editing && (
+                    <>
+                      <div class="member-footer">
+                        <div class="member-meta-inline">
+                          <span
+                            class={
+                              member.is_active
+                                ? "member-count-text member-count-active"
+                                : "member-count-text"
+                            }
+                          >
+                            {member.is_active && member.current_persons_x100 !== null
+                              ? formatPersonsLabel(member.current_persons_x100)
+                              : member.is_active
+                                ? "участвует"
+                                : "вышел"}
+                          </span>
 
-                      return (
-                        <div key={period.key} class="period-card">
-                          <h4>Период {index + 1}</h4>
-
-                          <label class="field">
-                            <span>Размер семьи</span>
-                            <input
-                              type="text"
-                              inputMode="decimal"
-                              autoComplete="off"
-                              maxLength={32}
-                              value={period.persons}
-                              aria-invalid={!parsed.ok}
-                              onInput={(event) =>
-                                changePeriod(period.key, {
-                                  persons: event.currentTarget.value,
-                                })
-                              }
-                            />
-                            {!parsed.ok && (
-                              <span class="field-error">{parsed.error}</span>
-                            )}
-                          </label>
-
-                          <label class="field">
-                            <span>Начало</span>
-                            <input
-                              type="datetime-local"
-                              required
-                              value={period.start}
-                              onInput={(event) =>
-                                changePeriod(period.key, {
-                                  start: event.currentTarget.value,
-                                })
-                              }
-                            />
-                          </label>
-
-                          <label class="field">
-                            <span>Окончание · необязательно</span>
-                            <input
-                              type="datetime-local"
-                              value={period.end}
-                              onInput={(event) =>
-                                changePeriod(period.key, {
-                                  end: event.currentTarget.value,
-                                })
-                              }
-                            />
-                          </label>
-
-                          {period.end && (
-                            <button
-                              type="button"
-                              class="btn btn-ghost"
-                              onClick={() => changePeriod(period.key, { end: "" })}
-                            >
-                              Убрать дату окончания
-                            </button>
-                          )}
+                          <span class="member-dot" aria-hidden="true">·</span>
 
                           <button
                             type="button"
-                            class="btn btn-danger-light"
-                            onClick={() => removePeriod(period.key)}
+                            class="disclosure-summary"
+                            aria-expanded={periodsExpanded}
+                            aria-controls={periodsId}
+                            onClick={() => togglePeriods(member.id)}
                           >
-                            Удалить период
+                            <span>Периоды ({member.periods.length})</span>
+                            <svg
+                              class="disclosure-chevron"
+                              viewBox="0 0 24 24"
+                              fill="none"
+                              stroke="currentColor"
+                              stroke-width="2"
+                              stroke-linecap="round"
+                              stroke-linejoin="round"
+                              aria-hidden="true"
+                            >
+                              <path d="M6 9l6 6 6-6" />
+                            </svg>
                           </button>
                         </div>
-                      );
-                    })}
 
-                    <button
-                      type="button"
-                      class="btn btn-outline btn-block"
-                      onClick={addPeriod}
+                        {isMe &&
+                          detail.viewer_is_active &&
+                          confirmation !== "leave" && (
+                            <button
+                              type="button"
+                              class="btn btn-link btn-ghost-danger btn-sm"
+                              disabled={busy !== null || editor !== null}
+                              onClick={() => {
+                                clearError("leave");
+                                setConfirmation("leave");
+                                hapticImpact("medium");
+                              }}
+                            >
+                              {busy === "leave" ? "Выход…" : "Выйти"}
+                            </button>
+                          )}
+                      </div>
+
+                      {periodsExpanded && (
+                        <div class="stack-sm disclosure-body" id={periodsId}>
+                          {member.periods.length === 0 ? (
+                            <p class="muted text-small">Периодов участия нет.</p>
+                          ) : (
+                            [...member.periods]
+                              .sort((a, b) => a.start_at - b.start_at)
+                              .map((period) => (
+                                <div key={period.id} class="period-row">
+                                  <span class="period-dates">
+                                    {formatTimestamp(period.start_at, trip.timezone)}
+                                    {" — "}
+                                    {period.end_at === null
+                                      ? "сейчас"
+                                      : formatTimestamp(period.end_at, trip.timezone)}
+                                  </span>
+                                  <span class="period-count">
+                                    {formatPersonsLabel(period.persons_x100)}
+                                  </span>
+                                </div>
+                              ))
+                          )}
+                        </div>
+                      )}
+
+                      {isMe && confirmation === "leave" && (
+                        <div class="alert-warn stack-sm">
+                          <strong>Выйти из поездки?</strong>
+                          <p>
+                            Новые общие траты не будут начисляться на вашу семью. История
+                            расчётов сохранится.
+                          </p>
+                          <div class="button-row">
+                            <button
+                              type="button"
+                              class="btn btn-secondary btn-sm"
+                              disabled={busy !== null}
+                              onClick={() => setConfirmation(null)}
+                            >
+                              Остаться
+                            </button>
+                            <button
+                              type="button"
+                              class="btn btn-danger btn-sm"
+                              disabled={busy !== null}
+                              onClick={() =>
+                                void run(
+                                  "leave",
+                                  () => leaveTrip(groupId, trip.id),
+                                  (updated) => onTripUpdated(updated, "Вы вышли из поездки."),
+                                )
+                              }
+                            >
+                              Да, выйти
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      {isMe && renderError("leave")}
+                    </>
+                  )}
+
+                  {editing && editor && (
+                    <form
+                      class="stack"
+                      onSubmit={(event) => {
+                        event.preventDefault();
+                        saveMember(member);
+                      }}
                     >
-                      + Добавить период
-                    </button>
+                      <fieldset class="stack" disabled={busy !== null}>
+                        <label class="field">
+                          <span>Имя семьи</span>
+                          <input
+                            type="text"
+                            maxLength={80}
+                            value={editor.name}
+                            onInput={(event) => {
+                              setEditor({ ...editor, name: event.currentTarget.value });
+                              clearError("member");
+                            }}
+                          />
+                        </label>
 
-                    {renderError("member")}
+                        <p class="hint">
+                          Время поездки — {editor.timezone}. Начало периода включено,
+                          окончание исключено. Соседние периоды могут иметь общую границу.
+                        </p>
 
-                    <div class="button-row">
-                      <button
-                        type="button"
-                        class="btn btn-secondary"
-                        onClick={() => {
-                          setEditor(null);
-                          clearError("member");
-                        }}
-                      >
-                        Отмена
-                      </button>
-                      <button
-                        type="submit"
-                        class="btn btn-primary"
-                        disabled={!editor.name.trim()}
-                      >
-                        {busy === "member" ? "Сохранение…" : "Сохранить"}
-                      </button>
-                    </div>
-                  </fieldset>
-                </form>
-              )}
-            </article>
-          );
-        })}
-      </div>
+                        <div class="alert-info">
+                          Изменение периодов пересчитает общие траты за соответствующие даты.
+                        </div>
+
+                        {editor.periods.length === 0 && (
+                          <div class="alert-warn">
+                            У семьи нет периодов участия. После сохранения она
+                            не будет участвовать в автоматическом распределении.
+                          </div>
+                        )}
+
+                        {editor.periods.map((period, index) => {
+                          const parsed = parsePersonsX100(period.persons);
+
+                          return (
+                            <div key={period.key} class="period-card">
+                              <h4>Период {index + 1}</h4>
+
+                              <label class="field">
+                                <span>Размер семьи</span>
+                                <input
+                                  type="text"
+                                  inputMode="decimal"
+                                  autoComplete="off"
+                                  maxLength={32}
+                                  value={period.persons}
+                                  aria-invalid={!parsed.ok}
+                                  onInput={(event) =>
+                                    changePeriod(period.key, {
+                                      persons: event.currentTarget.value,
+                                    })
+                                  }
+                                />
+                                {!parsed.ok && (
+                                  <span class="field-error">{parsed.error}</span>
+                                )}
+                              </label>
+
+                              <label class="field">
+                                <span>Начало</span>
+                                <input
+                                  type="datetime-local"
+                                  required
+                                  value={period.start}
+                                  onInput={(event) =>
+                                    changePeriod(period.key, {
+                                      start: event.currentTarget.value,
+                                    })
+                                  }
+                                />
+                              </label>
+
+                              <label class="field">
+                                <span>Окончание · необязательно</span>
+                                <input
+                                  type="datetime-local"
+                                  value={period.end}
+                                  onInput={(event) =>
+                                    changePeriod(period.key, {
+                                      end: event.currentTarget.value,
+                                    })
+                                  }
+                                />
+                              </label>
+
+                              {period.end && (
+                                <button
+                                  type="button"
+                                  class="btn btn-ghost"
+                                  onClick={() => changePeriod(period.key, { end: "" })}
+                                >
+                                  Убрать дату окончания
+                                </button>
+                              )}
+
+                              <button
+                                type="button"
+                                class="btn btn-danger-light"
+                                onClick={() => removePeriod(period.key)}
+                              >
+                                Удалить период
+                              </button>
+                            </div>
+                          );
+                        })}
+
+                        <button
+                          type="button"
+                          class="btn btn-outline btn-block"
+                          onClick={addPeriod}
+                        >
+                          + Добавить период
+                        </button>
+
+                        {renderError("member")}
+
+                        <div class="button-row">
+                          <button
+                            type="button"
+                            class="btn btn-secondary"
+                            onClick={() => {
+                              setEditor(null);
+                              clearError("member");
+                            }}
+                          >
+                            Отмена
+                          </button>
+                          <button
+                            type="submit"
+                            class="btn btn-primary"
+                            disabled={!editor.name.trim()}
+                          >
+                            {busy === "member" ? "Сохранение…" : "Сохранить"}
+                          </button>
+                        </div>
+                      </fieldset>
+                    </form>
+                  )}
+                </article>
+              );
+            })}
+          </div>
+        )}
+      </section>
 
       {admin && (
-        <div class="card stack">
-          <h2 class="card-title">Настройки поездки (админ)</h2>
+        <>
+          <section class="section">
+            <div class="section-heading">
+              <h2 class="section-title">Настройки поездки</h2>
+              <span class="badge badge-muted badge-xs">админ</span>
+            </div>
 
-          <form
-            class="stack"
-            onSubmit={(event) => {
-              event.preventDefault();
+            <div class="card stack">
+              <form
+                class="stack"
+                onSubmit={(event) => {
+                  event.preventDefault();
 
-              if (!validTripFields || editor) {
-                return;
-              }
+                  if (!validTripFields || editor) {
+                    return;
+                  }
 
-              void run(
-                "settings",
-                () => updateTrip(groupId, trip.id, {
-                  name: name.trim(),
-                  timezone: timezone.trim(),
-                }),
-                (updated) => {
-                  setName(updated.trip.name);
-                  setTimezone(updated.trip.timezone);
-                  onTripUpdated(updated, "Настройки поездки сохранены.");
-                },
-              );
-            }}
-          >
-            <fieldset class="stack" disabled={busy !== null || editor !== null}>
-              {tripFields}
+                  void run(
+                    "settings",
+                    () => updateTrip(groupId, trip.id, {
+                      name: name.trim(),
+                      timezone: timezone.trim(),
+                    }),
+                    (updated) => {
+                      setName(updated.trip.name);
+                      setTimezone(updated.trip.timezone);
+                      onTripUpdated(updated, "Настройки поездки сохранены.");
+                    },
+                  );
+                }}
+              >
+                <fieldset class="stack" disabled={busy !== null || editor !== null}>
+                  {tripFields}
 
-              {timezone.trim() !== trip.timezone && (
-                <p class="alert-info">
-                  Даты и время будут отображаться в новом часовом поясе.
-                </p>
+                  {timezone.trim() !== trip.timezone && (
+                    <p class="alert-info">
+                      Даты и время будут отображаться в новом часовом поясе.
+                    </p>
+                  )}
+
+                  {renderError("settings")}
+
+                  <button
+                    type="submit"
+                    class="btn btn-primary btn-block"
+                    disabled={
+                      !validTripFields ||
+                      (name.trim() === trip.name && timezone.trim() === trip.timezone)
+                    }
+                  >
+                    {busy === "settings" ? "Сохранение…" : "Сохранить настройки"}
+                  </button>
+                </fieldset>
+              </form>
+            </div>
+          </section>
+
+          <section class="section">
+            <div class="card card-danger stack-sm">
+              <h2 class="card-title">Завершить поездку</h2>
+              <p class="hint">
+                Поездка перейдёт в архив, а добавление и изменение трат закроется.
+              </p>
+
+              {confirmation === "close" ? (
+                <div class="alert-warn stack-sm">
+                  <strong>Завершить поездку «{trip.name}»?</strong>
+                  <div class="button-row">
+                    <button
+                      type="button"
+                      class="btn btn-secondary"
+                      disabled={busy !== null}
+                      onClick={() => setConfirmation(null)}
+                    >
+                      Отмена
+                    </button>
+                    <button
+                      type="button"
+                      class="btn btn-danger"
+                      disabled={busy !== null || editor !== null}
+                      onClick={() =>
+                        void run(
+                          "close",
+                          () => closeTrip(groupId, trip.id),
+                          onTripClosed,
+                        )
+                      }
+                    >
+                      Да, завершить
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  class="btn btn-danger-light btn-block"
+                  disabled={busy !== null || editor !== null}
+                  onClick={() => {
+                    clearError("close");
+                    setConfirmation("close");
+                    hapticImpact("medium");
+                  }}
+                >
+                  {busy === "close" ? "Завершение…" : "Завершить поездку"}
+                </button>
               )}
 
-              {renderError("settings")}
-
-              <button
-                type="submit"
-                class="btn btn-primary btn-block"
-                disabled={
-                  !validTripFields ||
-                  (name.trim() === trip.name && timezone.trim() === trip.timezone)
-                }
-              >
-                {busy === "settings" ? "Сохранение…" : "Сохранить настройки"}
-              </button>
-            </fieldset>
-          </form>
-
-          <hr />
-
-          {confirmation === "close" ? (
-            <div class="alert-warn stack-sm">
-              <strong>Завершить поездку «{trip.name}»?</strong>
-              <p>
-                Поездка перейдёт в архив. Добавление и изменение трат
-                и периодов участия станет недоступно.
-              </p>
-              <div class="button-row">
-                <button
-                  type="button"
-                  class="btn btn-secondary"
-                  disabled={busy !== null}
-                  onClick={() => setConfirmation(null)}
-                >
-                  Отмена
-                </button>
-                <button
-                  type="button"
-                  class="btn btn-danger"
-                  disabled={busy !== null || editor !== null}
-                  onClick={() =>
-                    void run(
-                      "close",
-                      () => closeTrip(groupId, trip.id),
-                      onTripClosed,
-                    )
-                  }
-                >
-                  Да, завершить
-                </button>
-              </div>
+              {renderError("close")}
             </div>
-          ) : (
-            <button
-              type="button"
-              class="btn btn-danger-light btn-block"
-              disabled={busy !== null || editor !== null}
-              onClick={() => {
-                clearError("close");
-                setConfirmation("close");
-                hapticImpact("medium");
-              }}
-            >
-              {busy === "close" ? "Завершение…" : "Завершить поездку"}
-            </button>
-          )}
-
-          {renderError("close")}
-        </div>
+          </section>
+        </>
       )}
     </section>
   );

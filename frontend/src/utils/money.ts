@@ -162,6 +162,10 @@ export function formatPersons(personsX100: number): string {
   return `${negative ? "-" : ""}${whole}${decimals ? `,${decimals}` : ""}`;
 }
 
+export function formatPersonsLabel(personsX100: number): string {
+  return `${formatPersons(personsX100)}${NBSP}чел.`;
+}
+
 export function kopecksToInput(kopecks: number): string {
   const { negative, whole, fraction } = splitHundredths(kopecks);
 
@@ -442,6 +446,50 @@ export function formatTimestamp(ts: number, timeZone: string): string {
     `${pad2(parts.day)}.${pad2(parts.month)}.${padYear(parts.year)} ` +
     `${pad2(parts.hour)}:${pad2(parts.minute)}`
   );
+}
+
+const MONTH_NAMES_GENITIVE = [
+  "января",
+  "февраля",
+  "марта",
+  "апреля",
+  "мая",
+  "июня",
+  "июля",
+  "августа",
+  "сентября",
+  "октября",
+  "ноября",
+  "декабря",
+] as const;
+
+export function formatDayKey(ts: number, timeZone: string): string {
+  const parts = getDateTimeParts(timestampMilliseconds(ts), timeZone);
+
+  return `${padYear(parts.year)}-${pad2(parts.month)}-${pad2(parts.day)}`;
+}
+
+export function formatDayLabel(
+  ts: number,
+  timeZone: string,
+  nowTs = Math.floor(Date.now() / 1000),
+): string {
+  const parts = getDateTimeParts(timestampMilliseconds(ts), timeZone);
+  const nowParts = getDateTimeParts(timestampMilliseconds(nowTs), timeZone);
+
+  const month = MONTH_NAMES_GENITIVE[parts.month - 1] ?? pad2(parts.month);
+
+  if (parts.year === nowParts.year) {
+    return `${parts.day} ${month}`;
+  }
+
+  return `${parts.day} ${month} ${parts.year}`;
+}
+
+export function formatTime(ts: number, timeZone: string): string {
+  const parts = getDateTimeParts(timestampMilliseconds(ts), timeZone);
+
+  return `${pad2(parts.hour)}:${pad2(parts.minute)}`;
 }
 
 export function timestampToDateTimeLocal(
