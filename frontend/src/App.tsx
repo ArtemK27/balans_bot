@@ -13,7 +13,6 @@ import {
 import {
   getStartParam,
   hapticImpact,
-  hapticSelection,
   isInsideTelegram,
   parseStartParam,
   setBackButton,
@@ -474,7 +473,7 @@ function GroupApp({ groupId, expenseId }: GroupAppProps) {
       return;
     }
 
-    hapticImpact("light");
+    hapticImpact("medium");
     setFormDirty(false);
     setForm({ editing: null });
     window.scrollTo(0, 0);
@@ -574,7 +573,7 @@ function GroupApp({ groupId, expenseId }: GroupAppProps) {
     }
 
     if (next !== tab) {
-      hapticSelection();
+      hapticImpact("light");
     }
 
     setSettingsOpen(false);

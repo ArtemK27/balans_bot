@@ -2,11 +2,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 
 import { ApiError, closeTrip, leaveTrip, updateTrip } from "../api";
 import { TimezoneField, validTimezone } from "../components/TimezoneField";
-import {
-  hapticImpact,
-  hapticNotification,
-  hapticSelection,
-} from "../telegram";
+import { hapticImpact, hapticNotification } from "../telegram";
 import type { TripDetailResponse, UpdateTripRequest } from "../types";
 import {
   formatPersonsLabel,
@@ -308,7 +304,7 @@ export function TripSettingsScreen({
                       class="chip"
                       aria-pressed={inactivityDays === days}
                       onClick={() => {
-                        hapticSelection();
+                        hapticImpact("light");
                         setInactivityDays(days);
                         if (error?.action === "settings") setError(null);
                       }}
@@ -332,7 +328,7 @@ export function TripSettingsScreen({
                 type="submit"
                 class="btn btn-primary btn-block"
                 disabled={!validFields || !dirty}
-                onClick={() => hapticImpact("light")}
+                onClick={() => hapticImpact("medium")}
               >
                 {busy === "settings" ? "Сохранение…" : "Сохранить настройки"}
               </button>
@@ -414,7 +410,7 @@ export function TripSettingsScreen({
                     class="btn btn-secondary"
                     disabled={busy !== null}
                     onClick={() => {
-                      hapticSelection();
+                      hapticImpact("light");
                       setConfirmLeave(false);
                     }}
                   >
@@ -513,7 +509,7 @@ export function TripSettingsScreen({
                     class="btn btn-secondary"
                     disabled={busy !== null}
                     onClick={() => {
-                      hapticSelection();
+                      hapticImpact("light");
                       setConfirmClose(false);
                     }}
                   >

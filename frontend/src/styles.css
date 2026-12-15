@@ -1499,6 +1499,15 @@ button[aria-expanded="true"] .expand-chevron {
   border-top: 1px solid var(--separator);
 }
 
+.expense-details-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: var(--hint);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
 .expense-date {
   color: var(--hint);
   font-size: 12px;

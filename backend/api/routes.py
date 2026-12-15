@@ -347,9 +347,10 @@ async def update_trip_api(
         runtime.bot,
         auth_ctx.group.telegram_chat_id,
         text=(
-            f"Настройки поездки обновлены: «{html.escape(updated.name)}» "
-            f"(часовой пояс: {html.escape(updated.timezone)}, "
-            f"напоминание о простое: {reminder_label})."
+            f"⚙️ <b>{html.escape(auth_ctx.user.display_name)}</b> обновил(а) настройки "
+            f"поездки <b>«{html.escape(updated.name)}»</b>:\n"
+            f"• часовой пояс: <code>{html.escape(updated.timezone)}</code>\n"
+            f"• напоминание о простое: <b>{reminder_label}</b>"
         ),
     )
     return await _build_trip_detail(repo, trip_id, auth_ctx)
@@ -484,7 +485,7 @@ async def leave_trip_api(
     await notify_member_change(
         runtime.bot,
         auth_ctx.group.telegram_chat_id,
-        text=f"<b>{html.escape(name)}</b> вышел(ла) из поездки.",
+        text=f"🚪 <b>{html.escape(name)}</b> вышел(ла) из поездки.",
     )
     return await _build_trip_detail(repo, trip_id, auth_ctx)
 
@@ -507,6 +508,7 @@ async def update_member_api(
     await _require_trip_in_group(repo, group_id, trip_id)
 
     changes: list[str] = []
+    updated_member_name = ""
     if payload.display_name is not None or payload.periods is not None:
         try:
             updated_member, _ = await repo.update_member(
@@ -523,16 +525,20 @@ async def update_member_api(
         except (NotFoundError, ConflictError, DomainValidationError) as exc:
             raise _map_repo_error(exc) from exc
 
+        updated_member_name = updated_member.display_name
         if payload.display_name is not None:
-            changes.append(f"имя семьи → «{html.escape(updated_member.display_name)}»")
+            changes.append(f"имя → <b>«{html.escape(updated_member.display_name)}»</b>")
         if payload.periods is not None:
-            changes.append("обновлены периоды участия")
+            changes.append("периоды участия")
 
     if changes:
         await notify_member_change(
             runtime.bot,
             auth_ctx.group.telegram_chat_id,
-            text=f"Админ обновил данные участника: {', '.join(changes)}.",
+            text=(
+                f"⚙️ <b>Админ {html.escape(auth_ctx.user.display_name)}</b> обновил(а) "
+                f"участника <b>{html.escape(updated_member_name)}</b>: {', '.join(changes)}."
+            ),
         )
     return await _build_trip_detail(repo, trip_id, auth_ctx)
 

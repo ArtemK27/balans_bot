@@ -107,10 +107,10 @@ async def test_coalesces_create_update_delete_into_one_message(fake_bot) -> None
     assert last_edit["message_id"] == 1
     assert last_edit["parse_mode"] == ParseMode.HTML
     lines = last_edit["text"].splitlines()
-    assert lines[0] == "<b>Артём</b> — изменения трат (3):"
-    assert lines[1].startswith("• добавил(а)")
-    assert lines[2].startswith("• изменил(а)")
-    assert lines[3].startswith("• удалил(а)")
+    assert lines[0] == "📝 <b>Артём</b> — изменения трат (3):"
+    assert lines[1].startswith("➕ ")
+    assert lines[2].startswith("✏️ ")
+    assert lines[3].startswith("🗑 ")
 
 
 async def test_window_expiration_starts_new_message(fake_bot) -> None:
@@ -223,7 +223,7 @@ async def test_foreign_admin_loud_does_not_mix_with_silent(fake_bot) -> None:
     fake_bot.edit_message_text.assert_awaited_once()
     edit_kwargs = fake_bot.edit_message_text.await_args.kwargs
     assert edit_kwargs["message_id"] == 2
-    assert edit_kwargs["text"].startswith("Админ <b>Артём</b> — изменения трат (2):")
+    assert edit_kwargs["text"].startswith("🛡 <b>Админ Артём</b> — изменения трат (2):")
 
 
 async def test_edit_api_error_falls_back_to_send_message(fake_bot) -> None:
@@ -326,3 +326,29 @@ async def test_different_trip_id_does_not_coalesce(fake_bot) -> None:
 
     assert fake_bot.send_message.await_count == 2
     fake_bot.edit_message_text.assert_not_awaited()
+
+
+async def test_batch_collapses_into_expandable_blockquote_at_four_entries(fake_bot) -> None:
+    with patch.object(notify, "_now", return_value=10.0):
+        for idx in range(1, 5):
+            await notify.notify_expense_created(
+                fake_bot,
+                CHAT_ID,
+                actor_name="Артём",
+                actor_user_id=10,
+                payer_name="Артём",
+                payer_user_id=10,
+                expense=_expense(expense_id=idx, description=f"Позиция {idx}"),
+            )
+
+    assert fake_bot.send_message.await_count == 1
+    assert fake_bot.edit_message_text.await_count == 3
+
+    # 3 entries -> still plain (not collapsed)
+    third_text = fake_bot.edit_message_text.await_args_list[1].kwargs["text"]
+    assert "<blockquote expandable>" not in third_text
+
+    # 4 entries -> wrapped in <blockquote expandable>
+    fourth_text = fake_bot.edit_message_text.await_args_list[2].kwargs["text"]
+    assert fourth_text.startswith("📝 <b>Артём</b> — изменения трат (4):\n<blockquote expandable>")
+    assert fourth_text.endswith("</blockquote>")

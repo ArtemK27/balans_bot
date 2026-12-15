@@ -1,11 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 
 import { ApiError, createExpense, updateExpense } from "../api";
-import {
-  hapticImpact,
-  hapticNotification,
-  hapticSelection,
-} from "../telegram";
+import { hapticImpact, hapticNotification } from "../telegram";
 import type {
   CreateExpenseRequest,
   ExpenseDTO,
@@ -809,7 +805,7 @@ function ExpenseEditor(props: ExpenseFormScreenProps) {
     setConfirmReset(false);
     setSubmitAttempted(false);
     dirtyCallback.current(false);
-    hapticSelection();
+    hapticImpact("light");
     onToast(baseExpense ? "Изменения сброшены." : "Форма очищена.");
   }
 
@@ -872,7 +868,7 @@ function ExpenseEditor(props: ExpenseFormScreenProps) {
       return;
     }
 
-    hapticImpact("light");
+    hapticImpact("medium");
     lock.current = true;
     setBusy(true);
     setServerError("");
@@ -1015,7 +1011,7 @@ function ExpenseEditor(props: ExpenseFormScreenProps) {
               class="btn btn-secondary btn-sm"
               disabled={busy}
               onClick={() => {
-                hapticSelection();
+                hapticImpact("light");
                 setConfirmReset(false);
               }}
             >
@@ -1160,7 +1156,7 @@ function ExpenseEditor(props: ExpenseFormScreenProps) {
                     class="chip"
                     aria-pressed={form.payerId === member.id}
                     onClick={() => {
-                      hapticSelection();
+                      hapticImpact("light");
                       change({ payerId: member.id });
                     }}
                   >
@@ -1242,7 +1238,7 @@ function ExpenseEditor(props: ExpenseFormScreenProps) {
                   class="switch-input"
                   checked={form.needsReview}
                   onChange={(event) => {
-                    hapticSelection();
+                    hapticImpact("light");
                     change({ needsReview: event.currentTarget.checked });
                   }}
                 />
@@ -1260,7 +1256,7 @@ function ExpenseEditor(props: ExpenseFormScreenProps) {
                   type="button"
                   aria-pressed={form.mode === mode.value}
                   onClick={() => {
-                    hapticSelection();
+                    hapticImpact("light");
                     setSubmitAttempted(false);
                     change({ mode: mode.value });
                   }}
@@ -1284,7 +1280,7 @@ function ExpenseEditor(props: ExpenseFormScreenProps) {
                     class="chip"
                     aria-pressed={form.selectedMode === "family"}
                     onClick={() => {
-                      hapticSelection();
+                      hapticImpact("light");
                       change({ selectedMode: "family" });
                     }}
                   >
@@ -1295,7 +1291,7 @@ function ExpenseEditor(props: ExpenseFormScreenProps) {
                     class="chip"
                     aria-pressed={form.selectedMode === "equal"}
                     onClick={() => {
-                      hapticSelection();
+                      hapticImpact("light");
                       change({ selectedMode: "equal" });
                     }}
                   >
@@ -1307,7 +1303,7 @@ function ExpenseEditor(props: ExpenseFormScreenProps) {
                       class="chip"
                       aria-pressed={form.selectedMode === "saved"}
                       onClick={() => {
-                        hapticSelection();
+                        hapticImpact("light");
                         change({ selectedMode: "saved" });
                       }}
                     >
@@ -1321,7 +1317,7 @@ function ExpenseEditor(props: ExpenseFormScreenProps) {
                     type="button"
                     class="btn btn-ghost"
                     onClick={() => {
-                      hapticSelection();
+                      hapticImpact("light");
                       change({ selectedIds: members.map((member) => member.id) });
                     }}
                   >
@@ -1331,7 +1327,7 @@ function ExpenseEditor(props: ExpenseFormScreenProps) {
                     type="button"
                     class="btn btn-ghost"
                     onClick={() => {
-                      hapticSelection();
+                      hapticImpact("light");
                       change({ selectedIds: [] });
                     }}
                   >
@@ -1353,7 +1349,7 @@ function ExpenseEditor(props: ExpenseFormScreenProps) {
                           type="checkbox"
                           checked={checked}
                           onChange={(event) => {
-                            hapticSelection();
+                            hapticImpact("light");
                             const ids = new Set(form.selectedIds);
 
                             if (event.currentTarget.checked) {

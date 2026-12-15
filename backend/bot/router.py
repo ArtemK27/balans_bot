@@ -14,7 +14,16 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command, StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
-from aiogram.types import BufferedInputFile, CallbackQuery, Message, ReactionTypeEmoji
+from aiogram.types import (
+    BotCommand,
+    BotCommandScopeAllChatAdministrators,
+    BotCommandScopeAllGroupChats,
+    BotCommandScopeAllPrivateChats,
+    BufferedInputFile,
+    CallbackQuery,
+    Message,
+    ReactionTypeEmoji,
+)
 
 from backend.backup import BackupService
 from backend.bot.keyboards import (
@@ -74,21 +83,24 @@ def _format_end_prompt(
     active = snapshot.trip
     review_expenses = [e for e in snapshot.expenses if e.needs_review]
     lines = [
-        f"Завершить поездку <b>«{html.escape(active.name)}»</b>?",
-        f"Трат: {len(snapshot.expenses)}, всего: {html.escape(format_rubles(calc.total_kopecks))}.",
+        f"🏁 Завершить поездку <b>«{html.escape(active.name)}»</b>?",
+        (
+            f"💰 Потрачено: <b>{html.escape(format_rubles(calc.total_kopecks, nbsp=True))}</b> "
+            f"· трат: <b>{len(snapshot.expenses)}</b>"
+        ),
     ]
     if review_expenses:
         lines.append(f"\n⚠️ <b>Трат с пометкой «Уточнить»: {len(review_expenses)}</b>")
         for exp in review_expenses[:5]:
             lines.append(
                 f"• {html.escape(_truncate_preview(exp.description))} — "
-                f"{html.escape(format_rubles(exp.amount_kopecks))}"
+                f"<b>{html.escape(format_rubles(exp.amount_kopecks, nbsp=True))}</b>"
             )
         if len(review_expenses) > 5:
             lines.append(f"• …и ещё {len(review_expenses) - 5}")
-        lines.append("Рекомендуется сначала разобрать их в Mini App.")
+        lines.append("<i>Рекомендуется сначала разобрать их в Mini App.</i>")
 
-    lines.append("\nПосле закрытия поездка перейдёт в режим чтения (архив).")
+    lines.append("\n<i>После закрытия поездка перейдёт в архив (режим чтения).</i>")
 
     mini_app_url = (
         build_direct_link(
@@ -210,22 +222,23 @@ def format_status_text(snapshot: TripSnapshot, calc: TripCalculation) -> str:
         if p.start_at <= ref_ts and (p.end_at is None or ref_ts < p.end_at)
     }
 
+    trip_icon = "🏁" if trip.status == "closed" else "🧳"
     lines = [
-        f"<b>Поездка «{html.escape(trip.name)}»</b>",
+        f"{trip_icon} <b>Поездка «{html.escape(trip.name)}»</b>",
         (
-            f"Всего потрачено: <b>{html.escape(format_rubles(calc.total_kopecks, nbsp=True))}</b> "
-            f"(трат: {len(snapshot.expenses)})"
+            f"💰 Потрачено: <b>{html.escape(format_rubles(calc.total_kopecks, nbsp=True))}</b> "
+            f"· трат: <b>{len(snapshot.expenses)}</b>"
         ),
     ]
     review_count = sum(1 for e in snapshot.expenses if e.needs_review)
     if trip.status == "active" and review_count > 0:
-        lines.append(f"Требуют уточнения: <b>{review_count}</b>")
+        lines.append(f"👀 Требуют уточнения: <b>{review_count}</b>")
 
     if not snapshot.members:
-        lines.append("\nУчастников пока нет. Присоединяйтесь командой /join &lt;доля&gt;.")
+        lines.append("\nУчастников пока нет — присоединяйтесь командой <code>/join &lt;доля&gt;</code>.")
         return "\n".join(lines)
 
-    lines.append("\n<b>Балансы:</b>")
+    lines.append("\n<b>📊 Балансы:</b>")
     for m in snapshot.members:
         bal = calc.balances[m.id]
         active_persons = open_period_by_member.get(m.id)
@@ -234,20 +247,28 @@ def format_status_text(snapshot: TripSnapshot, calc: TripCalculation) -> str:
             if active_persons is not None
             else " (вышел)"
         )
+        if bal.balance_kopecks > 0:
+            bal_icon = "🟢"
+        elif bal.balance_kopecks < 0:
+            bal_icon = "🔴"
+        else:
+            bal_icon = "⚪"
         lines.append(
-            f"• {html.escape(m.display_name)}{html.escape(share_tag)}: "
+            f"{bal_icon} {html.escape(m.display_name)}{html.escape(share_tag)}: "
             f"<b>{html.escape(format_rubles(bal.balance_kopecks, signed=True, nbsp=True))}</b>"
         )
 
-    lines.append("\n<b>Кто кому должен:</b>")
+    lines.append("\n<b>💸 Кто кому должен:</b>")
     if calc.transfers:
         for tr in calc.transfers:
             src = html.escape(member_by_id[tr.from_member_id].display_name)
             dst = html.escape(member_by_id[tr.to_member_id].display_name)
-            amt = html.escape(format_rubles(tr.amount_kopecks, nbsp=True))
-            lines.append(f"• {src} → {dst}: <b>{amt}</b>")
+            amt_copy = html.escape(
+                format_rubles(tr.amount_kopecks, with_currency=False).replace(" ", "")
+            )
+            lines.append(f"• {src} → {dst}: <code>{amt_copy}</code>\u00a0₽")
     else:
-        lines.append("Все расчёты сведены в ноль.")
+        lines.append("✅ Все расчёты сведены в ноль.")
 
     return "\n".join(lines)
 
@@ -262,6 +283,42 @@ def _match_add_command(text: str | None, bot_username: str) -> re.Match[str] | N
     if mention and bot_username and mention.lower() != bot_username.lower():
         return None
     return match
+
+
+GROUP_MEMBER_COMMANDS: tuple[BotCommand, ...] = (
+    BotCommand(command="a", description="добавить трату: /a 3400 газ"),
+    BotCommand(command="app", description="открыть Mini App"),
+    BotCommand(command="status", description="текущие балансы и кто кому должен"),
+    BotCommand(command="balans", description="подробный HTML-отчёт"),
+    BotCommand(command="join", description="войти в поездку: /join 2"),
+    BotCommand(command="leave", description="выйти из поездки"),
+    BotCommand(command="help", description="справка по командам"),
+)
+
+GROUP_ADMIN_COMMANDS: tuple[BotCommand, ...] = (
+    *GROUP_MEMBER_COMMANDS,
+    BotCommand(command="start", description="начать новую поездку"),
+    BotCommand(command="end", description="завершить текущую поездку"),
+)
+
+PRIVATE_COMMANDS: tuple[BotCommand, ...] = (
+    BotCommand(command="help", description="справка по командам"),
+    BotCommand(command="backup", description="создать бэкап БД (владельцу)"),
+)
+
+
+async def setup_bot_commands(bot: Bot) -> None:
+    """Register Telegram '/' slash-command hints per chat scope (best-effort)."""
+    scoped_lists = (
+        (BotCommandScopeAllGroupChats(), list(GROUP_MEMBER_COMMANDS)),
+        (BotCommandScopeAllChatAdministrators(), list(GROUP_ADMIN_COMMANDS)),
+        (BotCommandScopeAllPrivateChats(), list(PRIVATE_COMMANDS)),
+    )
+    for scope, commands in scoped_lists:
+        try:
+            await bot.set_my_commands(commands=commands, scope=scope)
+        except TelegramAPIError as exc:
+            logger.warning("Failed to set bot commands for scope %s: %s", scope.type, exc)
 
 
 def build_router(ctx: BotContext) -> Router:
@@ -295,18 +352,23 @@ def build_router(ctx: BotContext) -> Router:
     @router.message(Command("help"))
     async def cmd_help(message: Message) -> None:
         text = (
-            "<b>balans_bot — учёт общих расходов в поездках</b>\n\n"
-            "<b>Для администратора группы:</b>\n"
-            "/start [название] — начать новую поездку\n"
-            "/end — завершить текущую поездку\n\n"
-            "<b>Для всех участников:</b>\n"
-            "/join &lt;доля&gt; — присоединиться (например, <code>/join 2</code> или <code>/join 2.5</code>)\n"
-            "/leave — выйти из поездки\n"
-            "/a &lt;сумма&gt; &lt;описание&gt; — добавить трату (работают <code>/а</code>, <code>1200+350</code>, "
-            "<code>5664,50</code>, <code>5664р</code>, подпись к фото чека и <code>?</code> в конце для пометки «Уточнить» 👀)\n"
+            "<b>💰 balans_bot — общие расходы в поездках</b>\n\n"
+            "<b>➕ Добавить трату (основная команда):</b>\n"
+            "<code>/a &lt;сумма&gt; &lt;описание&gt;</code> <i>(работает и русская <code>/а</code>)</i>\n"
+            "• <code>/a 3400 газ</code> — обычная трата\n"
+            "• <code>/a 1200+350 шашлык</code> — сумма, <code>5664,50</code> или <code>5664р</code>\n"
+            "• <code>/a 2500 алкоголь ?</code> — пометка «Уточнить» 👀\n"
+            "• Подпись к фото чека с <code>/a ...</code> сохранит фото\n\n"
+            "<b>📊 Отчёты и Mini App:</b>\n"
+            "/app — открыть Mini App (правки, чеки, настройки)\n"
             "/status — текущие балансы и кто кому должен\n"
-            "/balans — подробный HTML-отчёт\n"
-            "/app — открыть Mini App"
+            "/balans — подробный HTML-отчёт\n\n"
+            "<b>👥 Участие в поездке:</b>\n"
+            "/join &lt;доля&gt; — войти (пример: <code>/join 2</code> или <code>/join 2.5</code>)\n"
+            "/leave — выйти из поездки\n\n"
+            "<b>⚙️ Администратору:</b>\n"
+            "/start [название] — начать новую поездку\n"
+            "/end — завершить поездку"
         )
         await message.answer(text, parse_mode=ParseMode.HTML)
 
@@ -380,7 +442,7 @@ def build_router(ctx: BotContext) -> Router:
         active = await ctx.repo.get_active_trip(group.id)
         if active is not None:
             await message.answer(
-                f"Сперва завершите активную поездку «{html.escape(active.name)}» командой /end.",
+                f"⚠️ Сначала завершите активную поездку <b>«{html.escape(active.name)}»</b> командой /end.",
                 parse_mode=ParseMode.HTML,
             )
             return
@@ -399,14 +461,14 @@ def build_router(ctx: BotContext) -> Router:
                 return
             await state.clear()
             await message.answer(
-                f"Поездка <b>«{html.escape(trip.name)}»</b> создана!\n"
-                "Участники могут присоединиться командой <code>/join &lt;доля&gt;</code>.",
+                f"🧳 Поездка <b>«{html.escape(trip.name)}»</b> создана!\n"
+                "Присоединяйтесь командой <code>/join &lt;доля&gt;</code> (например, <code>/join 2</code>).",
                 parse_mode=ParseMode.HTML,
             )
             return
 
         await state.set_state(StartTripStates.waiting_name)
-        await message.answer("Введите название новой поездки (или /cancel для отмены):")
+        await message.answer("✏️ Введите название новой поездки (или /cancel для отмены):")
 
     @router.message(StartTripStates.waiting_name, F.text)
     async def on_trip_name_input(message: Message, bot: Bot, state: FSMContext) -> None:
@@ -442,8 +504,8 @@ def build_router(ctx: BotContext) -> Router:
 
         await state.clear()
         await message.answer(
-            f"Поездка <b>«{html.escape(trip.name)}»</b> создана!\n"
-            "Участники могут присоединиться командой <code>/join &lt;доля&gt;</code>.",
+            f"🧳 Поездка <b>«{html.escape(trip.name)}»</b> создана!\n"
+            "Присоединяйтесь командой <code>/join &lt;доля&gt;</code> (например, <code>/join 2</code>).",
             parse_mode=ParseMode.HTML,
         )
 
@@ -531,7 +593,7 @@ def build_router(ctx: BotContext) -> Router:
             return
 
         snapshot, calc = await ctx.repo.calculate_trip_by_id(closed.id)
-        summary = "Поездка завершена и перенесена в архив.\n\n" + format_status_text(snapshot, calc)
+        summary = "🏁 <b>Поездка завершена и перенесена в архив.</b>\n\n" + format_status_text(snapshot, calc)
         await callback.message.edit_text(summary, parse_mode=ParseMode.HTML)
         await callback.answer("Поездка завершена")
 
@@ -573,8 +635,8 @@ def build_router(ctx: BotContext) -> Router:
         current_period = await ctx.repo.get_active_period_for_user(active.id, message.from_user.id)
         if current_period is not None:
             await message.answer(
-                f"Вы уже участвуете в поездке «{html.escape(active.name)}» "
-                f"с долей {format_persons(current_period.persons_x100)}.",
+                f"ℹ️ Вы уже участвуете в поездке <b>«{html.escape(active.name)}»</b> "
+                f"(доля: <b>{format_persons(current_period.persons_x100)}</b>).",
                 parse_mode=ParseMode.HTML,
             )
             return
@@ -582,7 +644,7 @@ def build_router(ctx: BotContext) -> Router:
         parts = (message.text or "").split(maxsplit=1)
         if len(parts) < 2 or not parts[1].strip():
             await message.answer(
-                "Укажите долю участников, например: <code>/join 2</code> или <code>/join 2.5</code>.",
+                "ℹ️ Укажите долю участников, например: <code>/join 2</code> или <code>/join 2.5</code>.",
                 parse_mode=ParseMode.HTML,
             )
             return
@@ -590,7 +652,7 @@ def build_router(ctx: BotContext) -> Router:
         try:
             persons_x100 = parse_persons_x100(parts[1])
         except ParseError as exc:
-            await message.answer(f"Ошибка: {exc}")
+            await message.answer(f"❌ Ошибка: {exc}")
             return
 
         prior_periods = await ctx.repo.get_member_periods(active.id, message.from_user.id)
@@ -598,8 +660,8 @@ def build_router(ctx: BotContext) -> Router:
 
         if not prior_periods and expense_count > 0:
             await message.answer(
-                f"В поездке «{html.escape(active.name)}» уже есть траты ({expense_count}).\n"
-                f"С какого момента считать ваше участие (доля {format_persons(persons_x100)})?",
+                f"👥 В поездке <b>«{html.escape(active.name)}»</b> уже есть траты (<b>{expense_count}</b>).\n"
+                f"С какого момента считать ваше участие (доля <b>{format_persons(persons_x100)}</b>)?",
                 parse_mode=ParseMode.HTML,
                 reply_markup=join_timing_keyboard(active.id, message.from_user.id, persons_x100),
             )
@@ -624,8 +686,8 @@ def build_router(ctx: BotContext) -> Router:
             return
 
         await message.answer(
-            f"{html.escape(member.display_name)} добавлен(а) в поездку "
-            f"«{html.escape(active.name)}» с долей {format_persons(persons_x100)}.",
+            f"👋 <b>{html.escape(member.display_name)}</b> в поездке "
+            f"<b>«{html.escape(active.name)}»</b> · доля: <b>{format_persons(persons_x100)}</b>",
             parse_mode=ParseMode.HTML,
         )
 
@@ -683,8 +745,8 @@ def build_router(ctx: BotContext) -> Router:
 
         mode_text = "с начала поездки" if action == "join_start" else "с текущего момента"
         await callback.message.edit_text(
-            f"{html.escape(member.display_name)} добавлен(а) в поездку «{html.escape(trip.name)}» "
-            f"с долей {format_persons(persons_x100)} ({mode_text}).",
+            f"👋 <b>{html.escape(member.display_name)}</b> в поездке <b>«{html.escape(trip.name)}»</b> · "
+            f"доля: <b>{format_persons(persons_x100)}</b> <i>({mode_text})</i>",
             parse_mode=ParseMode.HTML,
         )
         await callback.answer("Готово")
@@ -723,14 +785,14 @@ def build_router(ctx: BotContext) -> Router:
         current_period = await ctx.repo.get_active_period_for_user(active.id, message.from_user.id)
         if current_period is None:
             await message.answer(
-                f"Вы сейчас не участвуете в поездке «{html.escape(active.name)}».",
+                f"ℹ️ Вы сейчас не участвуете в поездке <b>«{html.escape(active.name)}»</b>.",
                 parse_mode=ParseMode.HTML,
             )
             return
 
         await message.answer(
-            f"Точно выйти из поездки «{html.escape(active.name)}»?\n"
-            "Уже внесённые траты сохранятся, новые общие траты на вас начисляться не будут.",
+            f"🚪 Выйти из поездки <b>«{html.escape(active.name)}»</b>?\n"
+            "<i>Уже внесённые траты сохранятся, новые общие на вас начисляться не будут.</i>",
             parse_mode=ParseMode.HTML,
             reply_markup=leave_trip_confirm_keyboard(active.id, message.from_user.id),
         )
@@ -763,7 +825,7 @@ def build_router(ctx: BotContext) -> Router:
             await callback.answer(str(exc), show_alert=True)
             return
 
-        await callback.message.edit_text("Вы вышли из активной поездки.")
+        await callback.message.edit_text("🚪 Вы вышли из активной поездки.")
         await callback.answer("Готово")
 
     @router.callback_query(F.data.startswith("leave_cancel:"))
@@ -832,10 +894,14 @@ def build_router(ctx: BotContext) -> Router:
             filename="balans.html",
         )
         caption = (
-            f"Отчёт по поездке «{active.name}»\n"
-            f"Всего потрачено: {format_rubles(calc.total_kopecks)}"
+            f"📊 Отчёт по поездке <b>«{html.escape(active.name)}»</b>\n"
+            f"💰 Потрачено: <b>{html.escape(format_rubles(calc.total_kopecks, nbsp=True))}</b>"
         )
-        await message.answer_document(document=file_obj, caption=caption)
+        await message.answer_document(
+            document=file_obj,
+            caption=caption,
+            parse_mode=ParseMode.HTML,
+        )
 
     @router.message(Command("app"))
     async def cmd_app(message: Message) -> None:
@@ -852,7 +918,11 @@ def build_router(ctx: BotContext) -> Router:
         if kb is None:
             await message.answer("Mini App пока не настроен (проверьте MINI_APP_SHORT_NAME).")
             return
-        await message.answer("Откройте Mini App для управления поездкой:", reply_markup=kb)
+        await message.answer(
+            "📱 <b>Mini App</b> — правки трат, чеки, участники и архив:",
+            parse_mode=ParseMode.HTML,
+            reply_markup=kb,
+        )
 
     # ------------------------------------------------------------------
     # /a and /а (text or photo caption) + edited message warning
@@ -875,8 +945,8 @@ def build_router(ctx: BotContext) -> Router:
         parts = rest.split(maxsplit=1) if rest else []
         if len(parts) < 2 or not parts[1].strip():
             await message.reply(
-                "Укажите сумму и описание, например:\n"
-                "<code>/a 5664 продукты</code> или <code>/а 1200+350 шашлык</code>",
+                "ℹ️ Укажите сумму и описание:\n"
+                "<code>/a 3400 газ</code> или <code>/а 1200+350 шашлык</code>",
                 parse_mode=ParseMode.HTML,
             )
             return
@@ -886,20 +956,20 @@ def build_router(ctx: BotContext) -> Router:
         try:
             amount_kopecks = parse_amount_kopecks(amount_token)
         except ParseError as exc:
-            await message.reply(f"Ошибка в сумме: {exc}")
+            await message.reply(f"❌ Ошибка в сумме: {exc}")
             return
 
         group = await ctx.repo.ensure_group(message.chat.id, message.chat.title or "")
         active = await ctx.repo.get_active_trip(group.id)
         if active is None:
-            await message.reply("Активных поездок нет.")
+            await message.reply("⚠️ Активных поездок нет.")
             return
 
         member = await ctx.repo.get_member_by_user_id(active.id, message.from_user.id)
         if member is None:
             await message.reply(
-                f"Вы не состоите в поездке «{html.escape(active.name)}». "
-                "Сначала выполните <code>/join &lt;доля&gt;</code>.",
+                f"⚠️ Вы не участвуете в поездке <b>«{html.escape(active.name)}»</b>.\n"
+                "Сначала войдите командой <code>/join &lt;доля&gt;</code>.",
                 parse_mode=ParseMode.HTML,
             )
             return
@@ -978,7 +1048,8 @@ def build_router(ctx: BotContext) -> Router:
             else None
         )
         await message.reply(
-            "Правки делайте в Mini App — отредактированные сообщения в чате не пересчитываются.",
+            "ℹ️ Правки делайте в <b>Mini App</b> — отредактированные сообщения в чате не пересчитываются.",
+            parse_mode=ParseMode.HTML,
             reply_markup=kb,
         )
 

@@ -12,7 +12,6 @@ interface TelegramBackButton {
 interface TelegramHapticFeedback {
   impactOccurred?(style: ImpactStyle): void;
   notificationOccurred?(type: NotificationType): void;
-  selectionChanged?(): void;
 }
 
 interface TelegramWebApp {
@@ -232,16 +231,6 @@ export function hapticNotification(type: NotificationType): void {
   }
 
   runNative(() => app.HapticFeedback?.notificationOccurred?.(type));
-}
-
-export function hapticSelection(): void {
-  const app = getWebApp();
-
-  if (!app || !supportsVersion(app, "6.1")) {
-    return;
-  }
-
-  runNative(() => app.HapticFeedback?.selectionChanged?.());
 }
 
 export async function copyText(text: string): Promise<boolean> {

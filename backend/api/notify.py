@@ -34,6 +34,7 @@ logger = logging.getLogger(__name__)
 
 COALESCE_WINDOW_SECONDS = 180.0
 MAX_COALESCED_TEXT_LEN = 3800
+COLLAPSE_BATCH_THRESHOLD = 4
 _MAX_TRACKED_CHATS = 512
 
 
@@ -68,13 +69,20 @@ def _chat_lock(chat_id: int) -> asyncio.Lock:
 
 
 def _format_batch_text(batch: _Batch, entries: list[str]) -> str:
-    prefix = "Админ " if batch.is_foreign_admin else ""
-    header = (
-        f"{prefix}<b>{html.escape(batch.actor_name)}</b> — "
-        f"изменения трат ({len(entries)}):"
-    )
-    bullets = "\n".join(f"• {entry}" for entry in entries)
-    return f"{header}\n{bullets}"
+    if batch.is_foreign_admin:
+        header = (
+            f"🛡 <b>Админ {html.escape(batch.actor_name)}</b> — "
+            f"изменения трат ({len(entries)}):"
+        )
+    else:
+        header = (
+            f"📝 <b>{html.escape(batch.actor_name)}</b> — "
+            f"изменения трат ({len(entries)}):"
+        )
+    body = "\n".join(entries)
+    if len(entries) >= COLLAPSE_BATCH_THRESHOLD:
+        return f"{header}\n<blockquote expandable>{body}</blockquote>"
+    return f"{header}\n{body}"
 
 
 def format_days_ru(days: int) -> str:
@@ -218,19 +226,19 @@ async def notify_expense_created(
 ) -> None:
     amt = html.escape(format_rubles(expense.amount_kopecks, nbsp=True))
     desc = html.escape(expense.description)
-    review_suffix = " · <i>требует уточнения</i>" if expense.needs_review else ""
-    review_bullet = " (уточнить)" if expense.needs_review else ""
+    review_suffix = " · <i>уточнить</i> 👀" if expense.needs_review else ""
+    review_bullet = " 👀" if expense.needs_review else ""
     if actor_user_id != payer_user_id:
         header = (
-            f"<b>{html.escape(actor_name)}</b> внёс(ла) за "
-            f"<b>{html.escape(payer_name)}</b>: <b>{amt}</b>"
+            f"➕ <b>{html.escape(actor_name)}</b> внёс(ла) за "
+            f"<b>{html.escape(payer_name)}</b> · <b>{amt}</b>"
         )
         bullet = (
-            f"добавил(а) «{desc}» за {html.escape(payer_name)}: <b>{amt}</b>{review_bullet}"
+            f"➕ <b>{amt}</b> · «{desc}» <i>(за {html.escape(payer_name)})</i>{review_bullet}"
         )
     else:
-        header = f"<b>{html.escape(payer_name)}</b> добавил(а) трату: <b>{amt}</b>"
-        bullet = f"добавил(а) «{desc}»: <b>{amt}</b>{review_bullet}"
+        header = f"➕ <b>{html.escape(payer_name)}</b> · <b>{amt}</b>"
+        bullet = f"➕ <b>{amt}</b> · «{desc}»{review_bullet}"
 
     await _send_or_coalesce(
         bot,
@@ -240,7 +248,7 @@ async def notify_expense_created(
         actor_name=actor_name,
         silent=True,
         is_foreign_admin=False,
-        single_text=f"{header}\n{desc}{review_suffix}",
+        single_text=f"{header}\n«{desc}»{review_suffix}",
         bullet_entry=bullet,
     )
 
@@ -257,34 +265,48 @@ async def notify_expense_updated(
     new_payer_name: str,
     actor_user_id: int | None = None,
 ) -> None:
-    changes: list[str] = []
+    single_changes: list[str] = []
+    bullet_changes: list[str] = []
     if old_expense.amount_kopecks != new_expense.amount_kopecks:
         old_amt = html.escape(format_rubles(old_expense.amount_kopecks, nbsp=True))
         new_amt = html.escape(format_rubles(new_expense.amount_kopecks, nbsp=True))
-        changes.append(f"сумма: {old_amt} → <b>{new_amt}</b>")
+        single_changes.append(f"сумма: {old_amt} → <b>{new_amt}</b>")
+        bullet_changes.append(f"{old_amt} → <b>{new_amt}</b>")
     if old_expense.description != new_expense.description:
-        changes.append(
-            f"описание: «{html.escape(old_expense.description)}» → «{html.escape(new_expense.description)}»"
+        diff_desc = (
+            f"название: «{html.escape(old_expense.description)}» → "
+            f"«{html.escape(new_expense.description)}»"
         )
+        single_changes.append(diff_desc)
+        bullet_changes.append(diff_desc)
     if old_expense.payer_member_id != new_expense.payer_member_id:
-        changes.append(
-            f"плательщик: {html.escape(old_payer_name)} → {html.escape(new_payer_name)}"
+        diff_payer = (
+            f"плательщик: {html.escape(old_payer_name)} → "
+            f"<b>{html.escape(new_payer_name)}</b>"
         )
+        single_changes.append(diff_payer)
+        bullet_changes.append(diff_payer)
     if old_expense.split_mode != new_expense.split_mode or old_expense.shares != new_expense.shares:
-        changes.append("изменено распределение")
+        single_changes.append("изменено распределение")
+        bullet_changes.append("изменено распределение")
     if old_expense.needs_review != new_expense.needs_review:
-        changes.append(
-            "помечена к уточнению" if new_expense.needs_review else "уточнение снято"
-        )
+        flag_text = "пометка «Уточнить» 👀" if new_expense.needs_review else "снята пометка 👀"
+        single_changes.append(flag_text)
+        bullet_changes.append(flag_text)
 
-    diff_text = "; ".join(changes) if changes else "обновлены параметры"
-    prefix = "Админ " if is_foreign_admin_edit else ""
+    if not single_changes:
+        single_changes.append("обновлены параметры")
+        bullet_changes.append("обновлены параметры")
+
     desc = html.escape(new_expense.description)
-    text = (
-        f"{prefix}<b>{html.escape(actor_name)}</b> изменил(а) трату "
-        f"«{desc}»:\n{diff_text}"
-    )
-    bullet = f"изменил(а) «{desc}»: {diff_text}"
+    if is_foreign_admin_edit:
+        title = f"🛡 <b>Админ {html.escape(actor_name)}</b> изменил(а) трату <b>«{desc}»</b>:"
+    else:
+        title = f"✏️ <b>{html.escape(actor_name)}</b> изменил(а) трату <b>«{desc}»</b>:"
+
+    diff_lines = "\n".join(f"• {c}" for c in single_changes)
+    text = f"{title}\n{diff_lines}"
+    bullet = f"✏️ <b>«{desc}»</b> — {'; '.join(bullet_changes)}"
 
     await _send_or_coalesce(
         bot,
@@ -311,12 +333,18 @@ async def notify_expense_deleted(
 ) -> None:
     amt = html.escape(format_rubles(expense.amount_kopecks, nbsp=True))
     desc = html.escape(expense.description)
-    prefix = "Админ " if is_foreign_admin_delete else ""
-    text = (
-        f"{prefix}<b>{html.escape(actor_name)}</b> удалил(а) трату: "
-        f"<b>{amt}</b> — {desc} ({html.escape(payer_name)})"
-    )
-    bullet = f"удалил(а) «{desc}»: <b>{amt}</b> ({html.escape(payer_name)})"
+    payer = html.escape(payer_name)
+    if is_foreign_admin_delete:
+        text = (
+            f"🛡 <b>Админ {html.escape(actor_name)}</b> удалил(а) трату:\n"
+            f"🗑 <b>{amt}</b> · «{desc}» <i>({payer})</i>"
+        )
+    else:
+        text = (
+            f"🗑 <b>{html.escape(actor_name)}</b> удалил(а) трату:\n"
+            f"<b>{amt}</b> · «{desc}» <i>({payer})</i>"
+        )
+    bullet = f"🗑 <b>{amt}</b> · «{desc}» <i>({payer})</i>"
 
     await _send_or_coalesce(
         bot,
@@ -348,7 +376,7 @@ async def notify_trip_created(
     trip: Trip,
 ) -> None:
     text = (
-        f"<b>{html.escape(actor_name)}</b> создал(а) поездку "
+        f"🧳 <b>{html.escape(actor_name)}</b> создал(а) поездку "
         f"<b>«{html.escape(trip.name)}»</b> в Mini App."
     )
     await _send_standalone(bot, chat_id, text, silent=True)
@@ -363,7 +391,7 @@ async def notify_trip_closed(
     calc: TripCalculation,
 ) -> None:
     text = (
-        f"<b>{html.escape(actor_name)}</b> завершил(а) поездку в Mini App.\n\n"
+        f"🏁 <b>{html.escape(actor_name)}</b> завершил(а) поездку в Mini App.\n\n"
         + format_status_text(snapshot, calc)
     )
     await _send_standalone(bot, chat_id, text, silent=False)
@@ -377,7 +405,7 @@ async def notify_trip_reopened(
     trip: Trip,
 ) -> None:
     text = (
-        f"<b>{html.escape(actor_name)}</b> вернул(а) поездку "
+        f"🔄 <b>{html.escape(actor_name)}</b> вернул(а) поездку "
         f"<b>«{html.escape(trip.name)}»</b> из архива в активные."
     )
     await _send_standalone(bot, chat_id, text, silent=False)
@@ -395,10 +423,10 @@ async def notify_inactivity_reminder(
     mini_app_short_name: str,
 ) -> bool:
     lines = [
-        f"Поездка <b>«{html.escape(trip_name)}»</b> без новых трат уже {format_days_ru(idle_days)}."
+        f"⏰ Поездка <b>«{html.escape(trip_name)}»</b> без новых трат уже <b>{format_days_ru(idle_days)}</b>."
     ]
     if needs_review_count > 0:
-        lines.append(f"Трат с пометкой «Уточнить»: <b>{needs_review_count}</b>.")
+        lines.append(f"👀 Трат с пометкой «Уточнить»: <b>{needs_review_count}</b>.")
     lines.append(
         "Если поездка уже закончилась, её можно завершить в Mini App или командой /end."
     )
@@ -420,6 +448,6 @@ async def notify_inactivity_reminder(
 def format_member_join_notice(display_name: str, persons_x100: int, start_mode: str) -> str:
     mode_str = "с начала поездки" if start_mode == "trip_start" else "с текущего момента"
     return (
-        f"<b>{html.escape(display_name)}</b> присоединился(ась) к поездке "
-        f"с долей {html.escape(format_persons(persons_x100))} ({mode_str})."
+        f"👋 <b>{html.escape(display_name)}</b> в поездке · "
+        f"доля: <b>{html.escape(format_persons(persons_x100))}</b> <i>({mode_str})</i>"
     )

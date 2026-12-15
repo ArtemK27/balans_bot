@@ -25,7 +25,7 @@ from backend.backup import (
     daily_backup_loop,
 )
 from backend.bot.permissions import ChatPermissionChecker
-from backend.bot.router import BotContext, build_router
+from backend.bot.router import BotContext, build_router, setup_bot_commands
 from backend.db import Database
 from backend.inactivity import inactivity_reminder_loop
 from backend.repository import TripRepository
@@ -116,6 +116,7 @@ def create_app(
             if bot_enabled and bot is not None:
                 me = await bot.get_me()
                 bot_username = me.username or ""
+                await setup_bot_commands(bot)
                 dp = Dispatcher(storage=MemoryStorage())
                 bot_ctx = BotContext(
                     repo=repo,

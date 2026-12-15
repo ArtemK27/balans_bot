@@ -34,7 +34,12 @@ from aiogram.types import (
 
 from backend.backup import BackupService, TelegramBackupSink
 from backend.bot.permissions import ChatPermissionChecker
-from backend.bot.router import BotContext, _match_add_command, build_router
+from backend.bot.router import (
+    BotContext,
+    _match_add_command,
+    build_router,
+    setup_bot_commands,
+)
 from backend.db import Database
 from backend.main import create_app
 from backend.repository import TripRepository
@@ -289,7 +294,7 @@ async def test_bot_end_to_end_trip_flow_and_reaction_resilience(
     )
     assert await repo.get_member_by_user_id(trip.id, 300) is not None
 
-    # 8. /status shows balances, transfers, and Direct Link button.
+    # 8. /status shows balances with color indicators, transfers, and Direct Link button.
     await dp.feed_update(
         bot,
         Update(
@@ -299,11 +304,26 @@ async def test_bot_end_to_end_trip_flow_and_reaction_resilience(
     )
     status_msg = sent_messages()[-1]
     assert "Кто кому должен" in status_msg.text
+    assert "🟢" in status_msg.text
+    assert "🔴" in status_msg.text
+    assert "<code>" in status_msg.text and "</code>\u00a0₽" in status_msg.text
     assert status_msg.reply_markup is not None
     assert (
         status_msg.reply_markup.inline_keyboard[0][0].url
         == f"https://t.me/balans_test_bot/app?startapp=g_{group.id}"
     )
+
+    # 8b. /help highlights /a first before admin commands.
+    await dp.feed_update(
+        bot,
+        Update(
+            update_id=90,
+            message=_make_group_message(message_id=580, user_id=200, text="/help"),
+        ),
+    )
+    help_msg = sent_messages()[-1]
+    assert help_msg.text.index("/a") < help_msg.text.index("/join")
+    assert help_msg.text.index("/a") < help_msg.text.index("/start")
 
     # 9. /balans sends autonomous HTML document.
     await dp.feed_update(
@@ -400,3 +420,40 @@ async def test_health_endpoint_checks_db_and_polling_task(tmp_path: Path) -> Non
             assert resp_dead.status_code == 503
             assert resp_dead.json()["status"] == "degraded"
             assert resp_dead.json()["bot_polling"] is False
+
+
+async def test_setup_bot_commands_registers_scoped_hints_and_handles_errors() -> None:
+    from unittest.mock import AsyncMock
+
+    from aiogram.exceptions import TelegramNetworkError
+    from aiogram.methods import SetMyCommands
+
+    class _CmdBot:
+        def __init__(self, *, fail: bool = False) -> None:
+            self.set_my_commands = AsyncMock(
+                side_effect=(
+                    TelegramNetworkError(method=SetMyCommands(commands=[]), message="offline")
+                    if fail
+                    else None
+                )
+            )
+
+    ok_bot = _CmdBot()
+    await setup_bot_commands(ok_bot)  # type: ignore[arg-type]
+    assert ok_bot.set_my_commands.await_count == 3
+
+    calls_by_scope = {
+        call.kwargs["scope"].type: [c.command for c in call.kwargs["commands"]]
+        for call in ok_bot.set_my_commands.await_args_list
+    }
+    assert calls_by_scope["all_group_chats"][0] == "a"
+    assert "start" not in calls_by_scope["all_group_chats"]
+    assert "end" not in calls_by_scope["all_group_chats"]
+    assert "start" in calls_by_scope["all_chat_administrators"]
+    assert "end" in calls_by_scope["all_chat_administrators"]
+    assert "help" in calls_by_scope["all_private_chats"]
+
+    # Must not raise when Telegram API is temporarily unreachable
+    failing_bot = _CmdBot(fail=True)
+    await setup_bot_commands(failing_bot)  # type: ignore[arg-type]
+    assert failing_bot.set_my_commands.await_count == 3

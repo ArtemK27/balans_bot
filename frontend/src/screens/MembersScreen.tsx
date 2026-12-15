@@ -7,11 +7,7 @@ import {
   updateMember,
 } from "../api";
 import { TimezoneField, validTimezone } from "../components/TimezoneField";
-import {
-  hapticImpact,
-  hapticNotification,
-  hapticSelection,
-} from "../telegram";
+import { hapticImpact, hapticNotification } from "../telegram";
 import type {
   BootstrapResponse,
   MemberDTO,
@@ -584,7 +580,7 @@ function MembersContent(props: MembersScreenProps) {
       }
     }
 
-    hapticSelection();
+    hapticImpact("light");
     setEditor({
       ...editor,
       advancedPeriods: opening,
@@ -599,6 +595,7 @@ function MembersContent(props: MembersScreenProps) {
     const draft = editor;
     const trip = detail.trip;
 
+    hapticImpact("medium");
     void run(
       "member",
       async () => {
@@ -758,7 +755,7 @@ function MembersContent(props: MembersScreenProps) {
                       type="checkbox"
                       checked={copyFamilies}
                       onChange={(event) => {
-                        hapticSelection();
+                        hapticImpact("light");
                         setCopyFamilies(event.currentTarget.checked);
                         clearError("create");
                       }}
@@ -819,7 +816,7 @@ function MembersContent(props: MembersScreenProps) {
       ];
 
   function togglePeriods(memberId: number): void {
-    hapticSelection();
+    hapticImpact("light");
     setOpenPeriods((current) => ({
       ...current,
       [memberId]: !current[memberId],
@@ -894,7 +891,7 @@ function MembersContent(props: MembersScreenProps) {
                       type="button"
                       aria-pressed={startMode === "trip_start"}
                       onClick={() => {
-                        hapticSelection();
+                        hapticImpact("light");
                         setStartMode("trip_start");
                       }}
                     >
@@ -904,7 +901,7 @@ function MembersContent(props: MembersScreenProps) {
                       type="button"
                       aria-pressed={startMode === "now"}
                       onClick={() => {
-                        hapticSelection();
+                        hapticImpact("light");
                         setStartMode("now");
                       }}
                     >
@@ -1180,7 +1177,7 @@ function MembersContent(props: MembersScreenProps) {
                                       type="button"
                                       aria-pressed={editor.quickApplyMode === "from_now"}
                                       onClick={() => {
-                                        hapticSelection();
+                                        hapticImpact("light");
                                         setEditor({
                                           ...editor,
                                           quickApplyMode: "from_now",
@@ -1193,7 +1190,7 @@ function MembersContent(props: MembersScreenProps) {
                                       type="button"
                                       aria-pressed={editor.quickApplyMode === "all_time"}
                                       onClick={() => {
-                                        hapticSelection();
+                                        hapticImpact("light");
                                         setEditor({
                                           ...editor,
                                           quickApplyMode: "all_time",

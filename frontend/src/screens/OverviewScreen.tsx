@@ -3,8 +3,6 @@ import { useState } from "preact/hooks";
 import {
   copyText,
   hapticImpact,
-  hapticNotification,
-  hapticSelection,
 } from "../telegram";
 
 import type {
@@ -81,7 +79,7 @@ export function OverviewScreen(props: OverviewScreenProps) {
       const copied = await copyText(clipboard);
 
       if (copied) {
-        hapticNotification("success");
+        hapticImpact("medium");
         onToast(`${display} скопировано`);
       } else {
         onToast(`Не удалось скопировать. Сумма для перевода ${display}`);
@@ -159,7 +157,7 @@ export function OverviewScreen(props: OverviewScreenProps) {
                     checked={copyMembers}
                     disabled={busy}
                     onChange={(event) => {
-                      hapticSelection();
+                      hapticImpact("light");
                       setCopyMembers(event.currentTarget.checked);
                     }}
                   />
@@ -175,7 +173,7 @@ export function OverviewScreen(props: OverviewScreenProps) {
                 type="submit"
                 class="btn btn-primary btn-block"
                 disabled={busy || !name.trim()}
-                onClick={() => hapticImpact("light")}
+                onClick={() => hapticImpact("medium")}
               >
                 {busy ? "Создаём…" : "Создать поездку"}
               </button>
@@ -437,7 +435,7 @@ export function OverviewScreen(props: OverviewScreenProps) {
                   value="trip_start"
                   checked={startMode === "trip_start"}
                   onChange={() => {
-                    hapticSelection();
+                    hapticImpact("light");
                     setStartMode("trip_start");
                   }}
                 />
@@ -452,7 +450,7 @@ export function OverviewScreen(props: OverviewScreenProps) {
                   value="now"
                   checked={startMode === "now"}
                   onChange={() => {
-                    hapticSelection();
+                    hapticImpact("light");
                     setStartMode("now");
                   }}
                 />
@@ -472,7 +470,7 @@ export function OverviewScreen(props: OverviewScreenProps) {
             type="submit"
             class="btn btn-primary btn-block"
             disabled={busy || !parsedPersons.ok}
-            onClick={() => hapticImpact("light")}
+            onClick={() => hapticImpact("medium")}
           >
             {busy ? "Подключаем…" : "Присоединиться"}
           </button>

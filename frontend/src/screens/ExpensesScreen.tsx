@@ -7,7 +7,7 @@ import {
 } from "preact/hooks";
 
 import { ApiError, fetchReceiptBlobUrl } from "../api";
-import { hapticImpact, hapticSelection } from "../telegram";
+import { hapticImpact } from "../telegram";
 
 import type {
   ExpenseDTO,
@@ -446,7 +446,7 @@ export function ExpensesScreen(props: ExpensesScreenProps) {
   }
 
   function selectPayer(id: number | null): void {
-    hapticSelection();
+    hapticImpact("light");
     setPayer(id);
     if (id === null) {
       onReviewOnlyChange(false);
@@ -455,7 +455,7 @@ export function ExpensesScreen(props: ExpensesScreenProps) {
   }
 
   function resetFilters(): void {
-    hapticSelection();
+    hapticImpact("light");
     setQuery("");
     setPayer(null);
     onReviewOnlyChange(false);
@@ -471,6 +471,7 @@ export function ExpensesScreen(props: ExpensesScreenProps) {
       return;
     }
 
+    hapticImpact("medium");
     pending.current = true;
     setDeleting(true);
 
@@ -588,7 +589,7 @@ export function ExpensesScreen(props: ExpensesScreenProps) {
               class="chip chip-warn"
               aria-pressed={reviewOnly}
               onClick={() => {
-                hapticSelection();
+                hapticImpact("light");
                 onReviewOnlyChange(!reviewOnly);
                 toggle(null);
               }}
@@ -699,7 +700,7 @@ export function ExpensesScreen(props: ExpensesScreenProps) {
                           scrollMarginTop: "calc(var(--safe-top) + 16px)",
                         }}
                         onClick={() => {
-                          hapticSelection();
+                          hapticImpact("light");
                           toggle(open ? null : expense.id);
                         }}
                       >
@@ -731,38 +732,6 @@ export function ExpensesScreen(props: ExpensesScreenProps) {
                                 Уточнить
                               </span>
                             )}
-
-                            {expense.split_mode !== "by_family_auto" && (
-                              <span class="badge badge-info badge-xs">
-                                {splitModeLabels[expense.split_mode]}
-                              </span>
-                            )}
-
-                            {expense.has_receipt_photo && (
-                              <span class="badge badge-receipt badge-xs">
-                                <svg
-                                  width="11"
-                                  height="11"
-                                  viewBox="0 0 24 24"
-                                  fill="none"
-                                  stroke="currentColor"
-                                  stroke-width="2"
-                                  stroke-linecap="round"
-                                  stroke-linejoin="round"
-                                  aria-hidden="true"
-                                >
-                                  <path d="M5 3h14v18l-3.5-2-3.5 2-3.5-2L5 21Z" />
-                                  <path d="M9 8h6M9 12h4" />
-                                </svg>
-                                Чек
-                              </span>
-                            )}
-
-                            {createdForAnother && (
-                              <span class="badge badge-warn badge-xs">
-                                внёс {expense.creator_name}
-                              </span>
-                            )}
                           </span>
                         </span>
 
@@ -790,6 +759,23 @@ export function ExpensesScreen(props: ExpensesScreenProps) {
                       >
                         <div class="collapsible-inner">
                           <div class="stack expense-details">
+                            {(expense.split_mode !== "by_family_auto" ||
+                              createdForAnother) && (
+                              <div class="expense-details-meta">
+                                {expense.split_mode !== "by_family_auto" && (
+                                  <span>
+                                    Способ деления:{" "}
+                                    {splitModeLabels[expense.split_mode]}
+                                  </span>
+                                )}
+                                {createdForAnother && (
+                                  <span>
+                                    Запись внёс {expense.creator_name}
+                                  </span>
+                                )}
+                              </div>
+                            )}
+
                             <div style={{ overflowX: "auto" }}>
                               <table class="alloc-table">
                                 <caption class="sr-only">
@@ -886,7 +872,7 @@ export function ExpensesScreen(props: ExpensesScreenProps) {
                                       class="btn btn-secondary"
                                       disabled={deleting}
                                       onClick={() => {
-                                        hapticSelection();
+                                        hapticImpact("light");
                                         setConfirm(null);
                                       }}
                                     >

@@ -10,7 +10,6 @@ import {
   copyText,
   hapticImpact,
   hapticNotification,
-  hapticSelection,
 } from "../telegram";
 import type {
   ExpenseDTO,
@@ -349,7 +348,7 @@ function ArchivedExpense({
     const copied = await copyText(clipboard);
 
     if (copied) {
-      hapticNotification("success");
+      hapticImpact("medium");
       onToast(`${display} скопировано`);
     } else {
       onToast("Не удалось скопировать сумму.");
@@ -364,7 +363,7 @@ function ArchivedExpense({
         aria-expanded={expanded}
         aria-controls={detailsId}
         onClick={() => {
-          hapticSelection();
+          hapticImpact("light");
           onToggle();
         }}
       >
@@ -390,38 +389,6 @@ function ArchivedExpense({
 
             {expense.needs_review && (
               <span class="badge badge-warn badge-xs">Уточнить</span>
-            )}
-
-            {expense.split_mode !== "by_family_auto" && (
-              <span class="badge badge-info badge-xs">
-                {SPLIT_LABELS[expense.split_mode]}
-              </span>
-            )}
-
-            {expense.has_receipt_photo && (
-              <span class="badge badge-receipt badge-xs">
-                <svg
-                  width="11"
-                  height="11"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="2"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  aria-hidden="true"
-                >
-                  <path d="M5 3h14v18l-3.5-2-3.5 2-3.5-2L5 21Z" />
-                  <path d="M9 8h6M9 12h4" />
-                </svg>
-                Чек
-              </span>
-            )}
-
-            {enteredForAnother && (
-              <span class="badge badge-warn badge-xs">
-                внёс {expense.creator_name}
-              </span>
             )}
           </span>
         </span>
@@ -450,6 +417,19 @@ function ArchivedExpense({
       >
         <div class="collapsible-inner">
           <div class="stack expense-details">
+            {(expense.split_mode !== "by_family_auto" || enteredForAnother) && (
+              <div class="expense-details-meta">
+                {expense.split_mode !== "by_family_auto" && (
+                  <span>
+                    Способ деления: {SPLIT_LABELS[expense.split_mode]}
+                  </span>
+                )}
+                {enteredForAnother && (
+                  <span>Запись внёс {expense.creator_name}</span>
+                )}
+              </div>
+            )}
+
             {allocations.length === 0 ? (
               <p class="hint">Данные о распределении отсутствуют.</p>
             ) : (
@@ -656,7 +636,7 @@ function ArchiveDetail({
     }
 
     if (copied) {
-      hapticNotification("success");
+      hapticImpact("medium");
       onToast(`${display} скопировано`);
     } else {
       hapticNotification("warning");
