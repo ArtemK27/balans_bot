@@ -12,6 +12,8 @@ import {
 
 import {
   getStartParam,
+  hapticImpact,
+  hapticSelection,
   isInsideTelegram,
   parseStartParam,
   setBackButton,
@@ -360,36 +362,93 @@ function GroupApp({ groupId, expenseId }: GroupAppProps) {
     }
   }
 
-  if (error || !data) {
+  if (error) {
     return (
       <main class="app-shell no-nav">
         <div class="screen fullscreen-state">
-          {error ? (
-            <section class="card stack" role="alert">
-              <h1 class="page-title">
-                Не удалось загрузить данные
-              </h1>
+          <section class="card stack" role="alert">
+            <h1 class="page-title">
+              Не удалось загрузить данные
+            </h1>
 
-              <p>{error}</p>
+            <p>{error}</p>
 
-              <button
-                type="button"
-                class="btn btn-primary btn-block"
-                onClick={() => {
-                  setError("");
-                  setData(null);
-                  setAttempt((value) => value + 1);
-                }}
-              >
-                Повторить
-              </button>
-            </section>
-          ) : (
-            <div class="loading-state" role="status">
-              <span class="spinner" aria-hidden="true" />
-              <p>Загружаем поездки…</p>
+            <button
+              type="button"
+              class="btn btn-primary btn-block"
+              onClick={() => {
+                hapticImpact("light");
+                setError("");
+                setData(null);
+                setAttempt((value) => value + 1);
+              }}
+            >
+              Повторить
+            </button>
+          </section>
+        </div>
+      </main>
+    );
+  }
+
+  if (!data) {
+    return (
+      <main class="app-shell no-nav">
+        <div class="screen" role="status" aria-label="Загружаем поездки">
+          <span class="sr-only">Загружаем поездки…</span>
+          <section class="hero-card">
+            <div class="hero-header">
+              <div class="skeleton skeleton-title" />
+              <div class="skeleton skeleton-badge" />
             </div>
-          )}
+            <div class="stack-sm">
+              <div class="skeleton skeleton-label" />
+              <div class="skeleton skeleton-amount" />
+            </div>
+            <div class="hero-stats stats-grid">
+              <div class="stack-sm">
+                <div class="skeleton skeleton-label" />
+                <div class="skeleton skeleton-stat" />
+              </div>
+              <div class="stack-sm">
+                <div class="skeleton skeleton-label" />
+                <div class="skeleton skeleton-stat" />
+              </div>
+            </div>
+            <div class="skeleton skeleton-btn" />
+          </section>
+
+          <section class="section">
+            <div class="skeleton skeleton-section-title" />
+            <div class="list skeleton-list">
+              <div class="skeleton-list-row">
+                <div class="skeleton skeleton-line-lg" />
+                <div class="skeleton skeleton-line-sm" />
+              </div>
+              <div class="skeleton-list-row">
+                <div class="skeleton skeleton-line-md" />
+                <div class="skeleton skeleton-line-sm" />
+              </div>
+            </div>
+          </section>
+
+          <section class="section">
+            <div class="skeleton skeleton-section-title" />
+            <div class="list skeleton-list">
+              <div class="skeleton-list-row">
+                <div class="skeleton skeleton-line-md" />
+                <div class="skeleton skeleton-line-sm" />
+              </div>
+              <div class="skeleton-list-row">
+                <div class="skeleton skeleton-line-lg" />
+                <div class="skeleton skeleton-line-sm" />
+              </div>
+              <div class="skeleton-list-row">
+                <div class="skeleton skeleton-line-md" />
+                <div class="skeleton skeleton-line-sm" />
+              </div>
+            </div>
+          </section>
         </div>
       </main>
     );
@@ -415,6 +474,7 @@ function GroupApp({ groupId, expenseId }: GroupAppProps) {
       return;
     }
 
+    hapticImpact("light");
     setFormDirty(false);
     setForm({ editing: null });
     window.scrollTo(0, 0);
@@ -486,10 +546,11 @@ function GroupApp({ groupId, expenseId }: GroupAppProps) {
   }
 
   function openSettings(): void {
-    if (mutationLock.current || !detail || !bootstrap.viewer.is_admin) {
+    if (mutationLock.current || !detail) {
       return;
     }
 
+    hapticImpact("light");
     setSettingsOpen(true);
     window.scrollTo(0, 0);
   }
@@ -499,6 +560,7 @@ function GroupApp({ groupId, expenseId }: GroupAppProps) {
       return;
     }
 
+    hapticImpact("light");
     setSettingsOpen(false);
     setInitialExpenseId(null);
     setReviewFilter(true);
@@ -511,15 +573,26 @@ function GroupApp({ groupId, expenseId }: GroupAppProps) {
       return;
     }
 
+    if (next !== tab) {
+      hapticSelection();
+    }
+
     setSettingsOpen(false);
     setTab(next);
     window.scrollTo(0, 0);
   }
 
   const hideBottomNav = form !== null || (settingsOpen && detail !== null);
+  const shellClass = [
+    "app-shell",
+    hideBottomNav ? "no-nav" : "",
+    form !== null ? "has-sticky-actions" : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
 
   return (
-    <div class={hideBottomNav ? "app-shell no-nav" : "app-shell"}>
+    <div class={shellClass}>
       {form && detail ? (
         <ExpenseFormScreen
           key={form.editing?.version ?? "create"}
@@ -537,11 +610,12 @@ function GroupApp({ groupId, expenseId }: GroupAppProps) {
           onBusyChange={setFormBusy}
           onToast={notify}
         />
-      ) : settingsOpen && detail && bootstrap.viewer.is_admin ? (
+      ) : settingsOpen && detail ? (
         <TripSettingsScreen
           key={detail.trip.id}
           groupId={groupId}
           tripDetail={detail}
+          isAdmin={bootstrap.viewer.is_admin}
           onTripUpdated={applyTrip}
           onTripClosed={(updated) => {
             applyTrip(updated, "Поездка закрыта");

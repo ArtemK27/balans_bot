@@ -140,19 +140,65 @@ function splitHundredths(value: number): {
   };
 }
 
+export function roundKopecksToRubles(kopecks: number): number {
+  requireInteger(kopecks, "Значение");
+
+  const integer = BigInt(kopecks);
+  const negative = integer < 0n;
+  const absolute = negative ? -integer : integer;
+  const rounded = (absolute + 50n) / HUNDRED;
+
+  return Number(negative ? -rounded : rounded);
+}
+
 export function formatRubles(
   kopecks: number,
-  opts: { signed?: boolean; withCurrency?: boolean } = {},
+  opts: { signed?: boolean; withCurrency?: boolean; exact?: boolean } = {},
 ): string {
-  const { signed = false, withCurrency = true } = opts;
-  const { negative, whole, fraction } = splitHundredths(kopecks);
+  const { signed = false, withCurrency = true, exact = false } = opts;
 
-  const sign = negative ? "-" : signed && kopecks > 0 ? "+" : "";
-  const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, NBSP);
-  const decimals = fraction === "00" ? "" : `,${fraction}`;
+  if (exact) {
+    const { negative, whole, fraction } = splitHundredths(kopecks);
+
+    const sign = negative ? "-" : signed && kopecks > 0 ? "+" : "";
+    const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, NBSP);
+    const decimals = fraction === "00" ? "" : `,${fraction}`;
+    const currency = withCurrency ? `${NBSP}₽` : "";
+
+    return `${sign}${grouped}${decimals}${currency}`;
+  }
+
+  requireInteger(kopecks, "Значение");
+
+  const integer = BigInt(kopecks);
+  const negative = integer < 0n;
+  const absolute = negative ? -integer : integer;
+  const rounded = (absolute + 50n) / HUNDRED;
+
+  const sign = rounded === 0n ? "" : negative ? "-" : signed ? "+" : "";
+  const grouped = rounded.toString().replace(/\B(?=(\d{3})+(?!\d))/g, NBSP);
   const currency = withCurrency ? `${NBSP}₽` : "";
 
-  return `${sign}${grouped}${decimals}${currency}`;
+  return `${sign}${grouped}${currency}`;
+}
+
+export function formatTransferCopy(kopecks: number): {
+  clipboard: string;
+  display: string;
+} {
+  const rounded = roundKopecksToRubles(kopecks);
+
+  if (kopecks !== 0 && rounded === 0) {
+    return {
+      clipboard: kopecksToInput(kopecks),
+      display: formatRubles(kopecks, { exact: true }),
+    };
+  }
+
+  return {
+    clipboard: String(rounded),
+    display: formatRubles(kopecks),
+  };
 }
 
 export function formatPersons(personsX100: number): string {

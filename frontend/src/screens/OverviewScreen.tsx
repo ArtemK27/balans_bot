@@ -1,6 +1,11 @@
 import { useState } from "preact/hooks";
 
-import { copyText, hapticImpact } from "../telegram";
+import {
+  copyText,
+  hapticImpact,
+  hapticNotification,
+  hapticSelection,
+} from "../telegram";
 
 import type {
   BootstrapResponse,
@@ -12,8 +17,9 @@ import type {
 import {
   formatPersonsLabel,
   formatRubles,
-  kopecksToInput,
+  formatTransferCopy,
   parsePersonsX100,
+  roundKopecksToRubles,
 } from "../utils/money";
 
 interface OverviewScreenProps {
@@ -36,10 +42,11 @@ interface BalanceProps {
 }
 
 function Balance({ value }: BalanceProps) {
+  const rounded = roundKopecksToRubles(value);
   const className =
-    value > 0
+    rounded > 0
       ? "amount-pos"
-      : value < 0
+      : rounded < 0
         ? "amount-neg"
         : "amount-zero";
 
@@ -68,19 +75,19 @@ export function OverviewScreen(props: OverviewScreenProps) {
   >("now");
 
   async function copyAmount(value: number): Promise<void> {
-    const text = kopecksToInput(value);
+    const { clipboard, display } = formatTransferCopy(value);
 
     try {
-      const copied = await copyText(text);
+      const copied = await copyText(clipboard);
 
       if (copied) {
-        hapticImpact("light");
-        onToast("Сумма скопирована");
+        hapticNotification("success");
+        onToast(`${display} скопировано`);
       } else {
-        onToast(`Не удалось скопировать. Сумма для перевода ${text}`);
+        onToast(`Не удалось скопировать. Сумма для перевода ${display}`);
       }
     } catch {
-      onToast(`Не удалось скопировать. Сумма для перевода ${text}`);
+      onToast(`Не удалось скопировать. Сумма для перевода ${display}`);
     }
   }
 
@@ -152,6 +159,7 @@ export function OverviewScreen(props: OverviewScreenProps) {
                     checked={copyMembers}
                     disabled={busy}
                     onChange={(event) => {
+                      hapticSelection();
                       setCopyMembers(event.currentTarget.checked);
                     }}
                   />
@@ -167,6 +175,7 @@ export function OverviewScreen(props: OverviewScreenProps) {
                 type="submit"
                 class="btn btn-primary btn-block"
                 disabled={busy || !name.trim()}
+                onClick={() => hapticImpact("light")}
               >
                 {busy ? "Создаём…" : "Создать поездку"}
               </button>
@@ -220,8 +229,8 @@ export function OverviewScreen(props: OverviewScreenProps) {
             <span
               class={
                 active
-                  ? "badge badge-success"
-                  : "badge badge-muted"
+                  ? "hero-status hero-status-active"
+                  : "hero-status"
               }
             >
               {active
@@ -231,30 +240,28 @@ export function OverviewScreen(props: OverviewScreenProps) {
                   : "Не участвую"}
             </span>
 
-            {bootstrap.viewer.is_admin && (
-              <button
-                type="button"
-                class="hero-settings-btn"
-                aria-label="Настройки поездки"
-                disabled={busy}
-                onClick={props.onOpenSettings}
+            <button
+              type="button"
+              class="hero-settings-btn"
+              aria-label="Настройки поездки"
+              disabled={busy}
+              onClick={props.onOpenSettings}
+            >
+              <svg
+                width="18"
+                height="18"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.9"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
               >
-                <svg
-                  width="17"
-                  height="17"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="2"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  aria-hidden="true"
-                >
-                  <circle cx="12" cy="12" r="3" />
-                  <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" />
-                </svg>
-              </button>
-            )}
+                <circle cx="12" cy="12" r="3" />
+                <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" />
+              </svg>
+            </button>
           </div>
         </div>
 
@@ -276,23 +283,23 @@ export function OverviewScreen(props: OverviewScreenProps) {
               </div>
 
               <span class="text-small hint">
-                {me.balance_kopecks > 0
+                {roundKopecksToRubles(me.balance_kopecks) > 0
                   ? "Вам должны"
-                  : me.balance_kopecks < 0
+                  : roundKopecksToRubles(me.balance_kopecks) < 0
                     ? "Вы должны"
                     : "Всё рассчитано"}
               </span>
             </div>
 
             <div class="stat">
-              <span class="stat-label">Мои расходы</span>
+              <span class="stat-label">Моя доля</span>
 
               <span class="stat-value">
                 {formatRubles(me.share_kopecks)}
               </span>
 
               <span class="text-small hint">
-                Оплачено {formatRubles(me.paid_kopecks)}
+                Я заплатил {formatRubles(me.paid_kopecks)}
               </span>
             </div>
           </div>
@@ -429,7 +436,10 @@ export function OverviewScreen(props: OverviewScreenProps) {
                   name="participation-start"
                   value="trip_start"
                   checked={startMode === "trip_start"}
-                  onChange={() => setStartMode("trip_start")}
+                  onChange={() => {
+                    hapticSelection();
+                    setStartMode("trip_start");
+                  }}
                 />
 
                 <span>С начала поездки</span>
@@ -441,7 +451,10 @@ export function OverviewScreen(props: OverviewScreenProps) {
                   name="participation-start"
                   value="now"
                   checked={startMode === "now"}
-                  onChange={() => setStartMode("now")}
+                  onChange={() => {
+                    hapticSelection();
+                    setStartMode("now");
+                  }}
                 />
 
                 <span>С текущего момента</span>
@@ -459,6 +472,7 @@ export function OverviewScreen(props: OverviewScreenProps) {
             type="submit"
             class="btn btn-primary btn-block"
             disabled={busy || !parsedPersons.ok}
+            onClick={() => hapticImpact("light")}
           >
             {busy ? "Подключаем…" : "Присоединиться"}
           </button>
@@ -484,6 +498,10 @@ export function OverviewScreen(props: OverviewScreenProps) {
                 (transfer.from_member_id === me.id ||
                   transfer.to_member_id === me.id);
 
+              const transferDisplay = formatTransferCopy(
+                transfer.amount_kopecks,
+              ).display;
+
               return (
                 <button
                   type="button"
@@ -496,7 +514,7 @@ export function OverviewScreen(props: OverviewScreenProps) {
                   aria-label={
                     `${transfer.from_name} переводит ` +
                     `${transfer.to_name} ` +
-                    `${formatRubles(transfer.amount_kopecks)}. ` +
+                    `${transferDisplay}. ` +
                     "Копировать сумму"
                   }
                   onClick={() => {
@@ -520,7 +538,7 @@ export function OverviewScreen(props: OverviewScreenProps) {
 
                   <span class="row-right">
                     <span class="transfer-amount">
-                      {formatRubles(transfer.amount_kopecks)}
+                      {transferDisplay}
                     </span>
 
                     <span class="copy-cue">
@@ -597,9 +615,9 @@ export function OverviewScreen(props: OverviewScreenProps) {
                   <Balance value={member.balance_kopecks} />
 
                   <span class="row-meta">
-                    {member.balance_kopecks > 0
+                    {roundKopecksToRubles(member.balance_kopecks) > 0
                       ? "к получению"
-                      : member.balance_kopecks < 0
+                      : roundKopecksToRubles(member.balance_kopecks) < 0
                         ? "к оплате"
                         : "в нуле"}
                   </span>

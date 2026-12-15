@@ -7,6 +7,7 @@ import {
 } from "preact/hooks";
 
 import { ApiError, fetchReceiptBlobUrl } from "../api";
+import { hapticImpact, hapticSelection } from "../telegram";
 
 import type {
   ExpenseDTO,
@@ -47,6 +48,57 @@ const splitModeLabels: Record<SplitMode, string> = {
   custom_weights: "Свои доли",
   exact_amounts: "Точные суммы",
 };
+
+function buildShortMemberNames(
+  members: ReadonlyArray<{ id: number; display_name: string }>,
+): Map<number, string> {
+  const parsed = members.map((member) => {
+    const trimmed = member.display_name.trim();
+    const parts = trimmed.split(/\s+/).filter(Boolean);
+    const first = parts[0] ?? trimmed;
+    const second = parts[1] ?? "";
+    const initial = second ? Array.from(second)[0] : "";
+
+    return {
+      id: member.id,
+      full: trimmed,
+      first,
+      firstKey: first.toLocaleLowerCase("ru"),
+      initial,
+      initialKey: initial.toLocaleLowerCase("ru"),
+    };
+  });
+
+  const firstCounts = new Map<string, number>();
+  for (const item of parsed) {
+    firstCounts.set(item.firstKey, (firstCounts.get(item.firstKey) ?? 0) + 1);
+  }
+
+  const withInitialCounts = new Map<string, number>();
+  for (const item of parsed) {
+    if ((firstCounts.get(item.firstKey) ?? 0) > 1 && item.initial) {
+      const key = `${item.firstKey}|${item.initialKey}`;
+      withInitialCounts.set(key, (withInitialCounts.get(key) ?? 0) + 1);
+    }
+  }
+
+  const result = new Map<number, string>();
+  for (const item of parsed) {
+    if ((firstCounts.get(item.firstKey) ?? 0) <= 1 || !item.initial) {
+      result.set(item.id, item.first);
+      continue;
+    }
+
+    const key = `${item.firstKey}|${item.initialKey}`;
+    if ((withInitialCounts.get(key) ?? 0) <= 1) {
+      result.set(item.id, `${item.first} ${item.initial}.`);
+    } else {
+      result.set(item.id, item.full);
+    }
+  }
+
+  return result;
+}
 
 function ReceiptModal({
   groupId,
@@ -263,6 +315,11 @@ export function ExpensesScreen(props: ExpensesScreenProps) {
     [members],
   );
 
+  const shortNames = useMemo(
+    () => buildShortMemberNames(members),
+    [members],
+  );
+
   const reviewCount = useMemo(
     () =>
       expenses.reduce(
@@ -389,6 +446,7 @@ export function ExpensesScreen(props: ExpensesScreenProps) {
   }
 
   function selectPayer(id: number | null): void {
+    hapticSelection();
     setPayer(id);
     if (id === null) {
       onReviewOnlyChange(false);
@@ -397,6 +455,7 @@ export function ExpensesScreen(props: ExpensesScreenProps) {
   }
 
   function resetFilters(): void {
+    hapticSelection();
     setQuery("");
     setPayer(null);
     onReviewOnlyChange(false);
@@ -529,6 +588,7 @@ export function ExpensesScreen(props: ExpensesScreenProps) {
               class="chip chip-warn"
               aria-pressed={reviewOnly}
               onClick={() => {
+                hapticSelection();
                 onReviewOnlyChange(!reviewOnly);
                 toggle(null);
               }}
@@ -542,10 +602,12 @@ export function ExpensesScreen(props: ExpensesScreenProps) {
               type="button"
               class="chip"
               key={member.id}
+              title={member.display_name}
+              aria-label={`Фильтр: ${member.display_name}`}
               aria-pressed={payer === member.id}
               onClick={() => selectPayer(member.id)}
             >
-              {member.display_name}
+              {shortNames.get(member.id) ?? member.display_name}
             </button>
           ))}
         </div>
@@ -620,7 +682,7 @@ export function ExpensesScreen(props: ExpensesScreenProps) {
 
                   return (
                     <article
-                      class="card stack-sm"
+                      class="card"
                       key={expense.id}
                     >
                       <button
@@ -632,11 +694,14 @@ export function ExpensesScreen(props: ExpensesScreenProps) {
                             : undefined
                         }
                         aria-expanded={open}
-                        aria-controls={open ? detailsId : undefined}
+                        aria-controls={detailsId}
                         style={{
                           scrollMarginTop: "calc(var(--safe-top) + 16px)",
                         }}
-                        onClick={() => toggle(open ? null : expense.id)}
+                        onClick={() => {
+                          hapticSelection();
+                          toggle(open ? null : expense.id);
+                        }}
                       >
                         <span class="row-main">
                           <span class="expense-top">
@@ -703,6 +768,7 @@ export function ExpensesScreen(props: ExpensesScreenProps) {
 
                         <span class="row-chevron" aria-hidden="true">
                           <svg
+                            class="expand-chevron"
                             width="18"
                             height="18"
                             viewBox="0 0 24 24"
@@ -712,21 +778,20 @@ export function ExpensesScreen(props: ExpensesScreenProps) {
                             stroke-linecap="round"
                             stroke-linejoin="round"
                           >
-                            <path
-                              d={
-                                open
-                                  ? "M6 15l6-6 6 6"
-                                  : "M6 9l6 6 6-6"
-                              }
-                            />
+                            <path d="M6 9l6 6 6-6" />
                           </svg>
                         </span>
                       </button>
 
-                      {open && (
-                        <div class="stack expense-details" id={detailsId}>
-                          <div style={{ overflowX: "auto" }}>
-                            <table class="alloc-table">
+                      <div
+                        class={open ? "collapsible is-open" : "collapsible"}
+                        id={detailsId}
+                        aria-hidden={!open}
+                      >
+                        <div class="collapsible-inner">
+                          <div class="stack expense-details">
+                            <div style={{ overflowX: "auto" }}>
+                              <table class="alloc-table">
                                 <caption class="sr-only">
                                   Распределение траты
                                   {" "}
@@ -792,73 +857,84 @@ export function ExpensesScreen(props: ExpensesScreenProps) {
                               </table>
                             </div>
 
-                          {expense.has_receipt_photo && (
-                            <button
-                              type="button"
-                              class="btn btn-secondary btn-block"
-                              disabled={deleting}
-                              onClick={() => setReceipt(expense)}
-                            >
-                              Посмотреть фото чека
-                            </button>
-                          )}
+                            {expense.has_receipt_photo && (
+                              <button
+                                type="button"
+                                class="btn btn-secondary btn-block"
+                                disabled={deleting}
+                                onClick={() => {
+                                  hapticImpact("light");
+                                  setReceipt(expense);
+                                }}
+                              >
+                                Посмотреть фото чека
+                              </button>
+                            )}
 
-                          {expense.can_edit &&
-                            (confirm === expense ? (
-                              <div class="alert alert-warn stack-sm">
-                                <p>
-                                  Удалить трату на
-                                  {" "}
-                                  {formatRubles(expense.amount_kopecks)}?
-                                </p>
+                            {expense.can_edit &&
+                              (confirm === expense ? (
+                                <div class="alert alert-warn stack-sm">
+                                  <p>
+                                    Удалить трату на
+                                    {" "}
+                                    {formatRubles(expense.amount_kopecks)}?
+                                  </p>
 
+                                  <div class="button-row">
+                                    <button
+                                      type="button"
+                                      class="btn btn-secondary"
+                                      disabled={deleting}
+                                      onClick={() => {
+                                        hapticSelection();
+                                        setConfirm(null);
+                                      }}
+                                    >
+                                      Отмена
+                                    </button>
+
+                                    <button
+                                      type="button"
+                                      class="btn btn-danger"
+                                      disabled={deleting}
+                                      onClick={() => {
+                                        void remove(expense);
+                                      }}
+                                    >
+                                      {deleting ? "Удаляем…" : "Да, удалить"}
+                                    </button>
+                                  </div>
+                                </div>
+                              ) : (
                                 <div class="button-row">
                                   <button
                                     type="button"
                                     class="btn btn-secondary"
                                     disabled={deleting}
-                                    onClick={() => setConfirm(null)}
+                                    onClick={() => {
+                                      hapticImpact("light");
+                                      props.onEditExpense(expense);
+                                    }}
                                   >
-                                    Отмена
+                                    Изменить
                                   </button>
 
                                   <button
                                     type="button"
-                                    class="btn btn-danger"
+                                    class="btn btn-danger-light"
                                     disabled={deleting}
                                     onClick={() => {
-                                      void remove(expense);
+                                      hapticImpact("medium");
+                                      setConfirm(expense);
                                     }}
                                   >
-                                    {deleting ? "Удаляем…" : "Да, удалить"}
+                                    Удалить
                                   </button>
                                 </div>
-                              </div>
-                            ) : (
-                              <div class="button-row">
-                                <button
-                                  type="button"
-                                  class="btn btn-secondary"
-                                  disabled={deleting}
-                                  onClick={() => {
-                                    props.onEditExpense(expense);
-                                  }}
-                                >
-                                  Изменить
-                                </button>
-
-                                <button
-                                  type="button"
-                                  class="btn btn-danger-light"
-                                  disabled={deleting}
-                                  onClick={() => setConfirm(expense)}
-                                >
-                                  Удалить
-                                </button>
-                              </div>
-                            ))}
+                              ))}
+                          </div>
                         </div>
-                      )}
+                      </div>
                     </article>
                   );
                 })}

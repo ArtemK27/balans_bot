@@ -6,7 +6,12 @@ import {
   fetchReceiptBlobUrl,
   getTripDetail,
 } from "../api";
-import { copyText, hapticImpact, hapticNotification } from "../telegram";
+import {
+  copyText,
+  hapticImpact,
+  hapticNotification,
+  hapticSelection,
+} from "../telegram";
 import type {
   ExpenseDTO,
   SplitMode,
@@ -19,7 +24,8 @@ import {
   formatPersons,
   formatRubles,
   formatTime,
-  kopecksToInput,
+  formatTransferCopy,
+  roundKopecksToRubles,
 } from "../utils/money";
 
 export interface ArchiveScreenProps {
@@ -103,9 +109,10 @@ function formatBalance(value: number): string {
 }
 
 function balanceClass(value: number): string {
-  return value > 0
+  const rounded = roundKopecksToRubles(value);
+  return rounded > 0
     ? "amount-pos"
-    : value < 0
+    : rounded < 0
       ? "amount-neg"
       : "amount-zero";
 }
@@ -338,27 +345,26 @@ function ArchivedExpense({
   const detailsId = `archive-expense-${expense.id}`;
 
   async function copyAmount(): Promise<void> {
-    const copied = await copyText(
-      kopecksToInput(expense.amount_kopecks).replace(".", ","),
-    );
+    const { clipboard, display } = formatTransferCopy(expense.amount_kopecks);
+    const copied = await copyText(clipboard);
 
     if (copied) {
-      hapticImpact("light");
-      onToast("Сумма скопирована");
+      hapticNotification("success");
+      onToast(`${display} скопировано`);
     } else {
       onToast("Не удалось скопировать сумму.");
     }
   }
 
   return (
-    <article class="card stack-sm">
+    <article class="card">
       <button
         type="button"
         class="row"
         aria-expanded={expanded}
-        aria-controls={expanded ? detailsId : undefined}
+        aria-controls={detailsId}
         onClick={() => {
-          hapticImpact();
+          hapticSelection();
           onToggle();
         }}
       >
@@ -422,6 +428,7 @@ function ArchivedExpense({
 
         <span class="row-chevron" aria-hidden="true">
           <svg
+            class="expand-chevron"
             width="18"
             height="18"
             viewBox="0 0 24 24"
@@ -431,91 +438,97 @@ function ArchivedExpense({
             stroke-linecap="round"
             stroke-linejoin="round"
           >
-            <path d={expanded ? "M6 15l6-6 6 6" : "M6 9l6 6 6-6"} />
+            <path d="M6 9l6 6 6-6" />
           </svg>
         </span>
       </button>
 
-      {expanded && (
-        <div id={detailsId} class="stack expense-details">
-          {allocations.length === 0 ? (
-            <p class="hint">Данные о распределении отсутствуют.</p>
-          ) : (
-            <div style={{ overflowX: "auto" }}>
-              <table class="alloc-table">
-                <caption class="sr-only">
-                  Распределение траты {expense.description}
-                </caption>
+      <div
+        id={detailsId}
+        class={expanded ? "collapsible is-open" : "collapsible"}
+        aria-hidden={!expanded}
+      >
+        <div class="collapsible-inner">
+          <div class="stack expense-details">
+            {allocations.length === 0 ? (
+              <p class="hint">Данные о распределении отсутствуют.</p>
+            ) : (
+              <div style={{ overflowX: "auto" }}>
+                <table class="alloc-table">
+                  <caption class="sr-only">
+                    Распределение траты {expense.description}
+                  </caption>
 
-                <thead>
-                  <tr>
-                    <th scope="col">Семья</th>
-                    <th scope="col" class="text-right">
-                      Доля
-                    </th>
-                    <th scope="col" class="text-right">
-                      Сумма
-                    </th>
-                  </tr>
-                </thead>
+                  <thead>
+                    <tr>
+                      <th scope="col">Семья</th>
+                      <th scope="col" class="text-right">
+                        Доля
+                      </th>
+                      <th scope="col" class="text-right">
+                        Сумма
+                      </th>
+                    </tr>
+                  </thead>
 
-                <tbody>
-                  {allocations.map(({ memberId, amount }) => {
-                    const weight = expense.weights_x100[memberId];
+                  <tbody>
+                    {allocations.map(({ memberId, amount }) => {
+                      const weight = expense.weights_x100[memberId];
 
-                    return (
-                      <tr key={memberId}>
-                        <th scope="row">
-                          {memberNames.get(memberId) ?? `Семья №${memberId}`}
-                        </th>
+                      return (
+                        <tr key={memberId}>
+                          <th scope="row">
+                            {memberNames.get(memberId) ?? `Семья №${memberId}`}
+                          </th>
 
-                        <td class="text-right">
-                          {weight == null ? "—" : formatPersons(weight)}
-                        </td>
+                          <td class="text-right">
+                            {weight == null ? "—" : formatPersons(weight)}
+                          </td>
 
-                        <td class="text-right amount">
-                          {formatRubles(amount)}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
+                          <td class="text-right amount">
+                            {formatRubles(amount)}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
 
-                <tfoot>
-                  <tr>
-                    <th scope="row" colSpan={2}>
-                      Итого
-                    </th>
-                    <td class="text-right amount">
-                      {formatRubles(expense.amount_kopecks)}
-                    </td>
-                  </tr>
-                </tfoot>
-              </table>
-            </div>
-          )}
+                  <tfoot>
+                    <tr>
+                      <th scope="row" colSpan={2}>
+                        Итого
+                      </th>
+                      <td class="text-right amount">
+                        {formatRubles(expense.amount_kopecks)}
+                      </td>
+                    </tr>
+                  </tfoot>
+                </table>
+              </div>
+            )}
 
-          <div class="button-row">
-            <button
-              type="button"
-              class="btn btn-secondary btn-sm"
-              onClick={() => void copyAmount()}
-            >
-              Копировать сумму
-            </button>
-
-            {expense.has_receipt_photo && (
+            <div class="button-row">
               <button
                 type="button"
                 class="btn btn-secondary btn-sm"
-                onClick={onOpenReceipt}
+                onClick={() => void copyAmount()}
               >
-                Фото чека
+                Копировать сумму
               </button>
-            )}
+
+              {expense.has_receipt_photo && (
+                <button
+                  type="button"
+                  class="btn btn-secondary btn-sm"
+                  onClick={onOpenReceipt}
+                >
+                  Фото чека
+                </button>
+              )}
+            </div>
           </div>
         </div>
-      )}
+      </div>
     </article>
   );
 }
@@ -635,15 +648,16 @@ function ArchiveDetail({
   }
 
   async function copyTransfer(amount: number): Promise<void> {
-    const copied = await copyText(kopecksToInput(amount).replace(".", ","));
+    const { clipboard, display } = formatTransferCopy(amount);
+    const copied = await copyText(clipboard);
 
     if (!mounted.current) {
       return;
     }
 
     if (copied) {
-      hapticImpact("light");
-      onToast("Сумма скопирована");
+      hapticNotification("success");
+      onToast(`${display} скопировано`);
     } else {
       hapticNotification("warning");
       onToast("Не удалось скопировать сумму.");
@@ -748,9 +762,39 @@ function ArchiveDetail({
           </button>
         </div>
       ) : !detail ? (
-        <div class="card loading-state" role="status">
-          <span class="spinner" />
-          <p>Загружаем расчёты поездки…</p>
+        <div class="stack" role="status" aria-label="Загружаем расчёты поездки">
+          <span class="sr-only">Загружаем расчёты поездки…</span>
+          <section class="hero-card">
+            <div class="hero-header">
+              <div class="skeleton skeleton-title" />
+              <div class="skeleton skeleton-badge" />
+            </div>
+            <div class="stack-sm">
+              <div class="skeleton skeleton-label" />
+              <div class="skeleton skeleton-amount" />
+            </div>
+            <div class="hero-stats stats-grid">
+              <div class="stack-sm">
+                <div class="skeleton skeleton-label" />
+                <div class="skeleton skeleton-stat" />
+              </div>
+              <div class="stack-sm">
+                <div class="skeleton skeleton-label" />
+                <div class="skeleton skeleton-stat" />
+              </div>
+            </div>
+            <div class="skeleton skeleton-btn" />
+          </section>
+          <div class="list skeleton-list">
+            <div class="skeleton-list-row">
+              <div class="skeleton skeleton-line-lg" />
+              <div class="skeleton skeleton-line-sm" />
+            </div>
+            <div class="skeleton-list-row">
+              <div class="skeleton skeleton-line-md" />
+              <div class="skeleton skeleton-line-sm" />
+            </div>
+          </div>
         </div>
       ) : (
         <>
@@ -867,6 +911,10 @@ function ArchiveDetail({
                     (transfer.from_member_id === detail.viewer_member_id ||
                       transfer.to_member_id === detail.viewer_member_id);
 
+                  const transferDisplay = formatTransferCopy(
+                    transfer.amount_kopecks,
+                  ).display;
+
                   return (
                     <button
                       type="button"
@@ -879,7 +927,7 @@ function ArchiveDetail({
                       aria-label={
                         `${transfer.from_name} переводит ` +
                         `${transfer.to_name} ` +
-                        `${formatRubles(transfer.amount_kopecks)}. ` +
+                        `${transferDisplay}. ` +
                         "Копировать сумму"
                       }
                       onClick={() => void copyTransfer(transfer.amount_kopecks)}
@@ -898,7 +946,7 @@ function ArchiveDetail({
 
                       <span class="row-right">
                         <span class="transfer-amount">
-                          {formatRubles(transfer.amount_kopecks)}
+                          {transferDisplay}
                         </span>
 
                         <span class="copy-cue">
@@ -964,9 +1012,9 @@ function ArchiveDetail({
                       </span>
 
                       <span class="row-meta">
-                        {member.balance_kopecks > 0
+                        {roundKopecksToRubles(member.balance_kopecks) > 0
                           ? "к получению"
-                          : member.balance_kopecks < 0
+                          : roundKopecksToRubles(member.balance_kopecks) < 0
                             ? "к оплате"
                             : "в нуле"}
                       </span>

@@ -214,11 +214,12 @@ function computeTripDetail(
 
 function applyPreviewTheme(mode: "dark" | "light"): void {
   document.documentElement.classList.add("dev-preview");
+  document.documentElement.dataset.theme = mode;
 
   const style = document.createElement("style");
   style.id = "dev-preview-style";
 
-  const darkVars =
+  const themeVars =
     mode === "dark"
       ? `
     :root {
@@ -237,22 +238,30 @@ function applyPreviewTheme(mode: "dark" | "light"): void {
       --tg-theme-destructive-text-color: #ef6f77;
       --tg-theme-bottom-bar-bg-color: #17212b;
       --tg-theme-header-bg-color: #17212b;
-      --positive: #50d7a2;
-      --warning: #f5bb60;
-      --border: rgba(174, 195, 220, 0.16);
-      --surface-muted: rgba(151, 174, 198, 0.11);
-      --accent-soft: rgba(89, 169, 249, 0.15);
-      --positive-soft: rgba(46, 204, 139, 0.13);
-      --negative-soft: rgba(255, 104, 119, 0.13);
-      --warning-soft: rgba(255, 183, 54, 0.14);
-      --toast-bg: #edf3fa;
-      --toast-text: #182332;
     }
   `
-      : "";
+      : `
+    :root {
+      color-scheme: light;
+      --tg-theme-bg-color: #ffffff;
+      --tg-theme-secondary-bg-color: #f1f4f8;
+      --tg-theme-section-bg-color: #ffffff;
+      --tg-theme-text-color: #192331;
+      --tg-theme-hint-color: #707579;
+      --tg-theme-subtitle-text-color: #707579;
+      --tg-theme-button-color: #1677d2;
+      --tg-theme-button-text-color: #ffffff;
+      --tg-theme-accent-text-color: #126dc2;
+      --tg-theme-link-color: #126dc2;
+      --tg-theme-section-header-text-color: #126dc2;
+      --tg-theme-destructive-text-color: #c73643;
+      --tg-theme-bottom-bar-bg-color: #ffffff;
+      --tg-theme-header-bg-color: #ffffff;
+    }
+  `;
 
   style.textContent = `
-    ${darkVars}
+    ${themeVars}
     html.dev-preview {
       --page-padding: 12px;
       --nav-height: 58px;

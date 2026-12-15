@@ -10,8 +10,9 @@ interface TelegramBackButton {
 }
 
 interface TelegramHapticFeedback {
-  impactOccurred(style: ImpactStyle): void;
-  notificationOccurred(type: NotificationType): void;
+  impactOccurred?(style: ImpactStyle): void;
+  notificationOccurred?(type: NotificationType): void;
+  selectionChanged?(): void;
 }
 
 interface TelegramWebApp {
@@ -19,6 +20,7 @@ interface TelegramWebApp {
   readonly initDataUnsafe?: {
     readonly start_param?: string;
   };
+  readonly colorScheme?: "light" | "dark";
   readonly BackButton?: TelegramBackButton;
   readonly HapticFeedback?: TelegramHapticFeedback;
   ready(): void;
@@ -26,6 +28,8 @@ interface TelegramWebApp {
   enableClosingConfirmation?(): void;
   disableClosingConfirmation?(): void;
   isVersionAtLeast?(version: string): boolean;
+  onEvent?(eventType: string, eventHandler: () => void): void;
+  offEvent?(eventType: string, eventHandler: () => void): void;
 }
 
 declare global {
@@ -125,6 +129,19 @@ export function parseStartParam(raw: string | null): StartParam | null {
   return { groupId, expenseId };
 }
 
+function syncTelegramTheme(app: TelegramWebApp): void {
+  if (
+    typeof document === "undefined" ||
+    document.documentElement.classList.contains("dev-preview")
+  ) {
+    return;
+  }
+
+  if (app.colorScheme === "light" || app.colorScheme === "dark") {
+    document.documentElement.dataset.theme = app.colorScheme;
+  }
+}
+
 export function initTelegramWebApp(): void {
   const app = getWebApp();
 
@@ -134,6 +151,8 @@ export function initTelegramWebApp(): void {
 
   runNative(() => app.ready());
   runNative(() => app.expand());
+  runNative(() => syncTelegramTheme(app));
+  runNative(() => app.onEvent?.("themeChanged", () => syncTelegramTheme(app)));
 }
 
 export function setBackButton(
@@ -202,7 +221,7 @@ export function hapticImpact(style: ImpactStyle = "light"): void {
     return;
   }
 
-  runNative(() => app.HapticFeedback?.impactOccurred(style));
+  runNative(() => app.HapticFeedback?.impactOccurred?.(style));
 }
 
 export function hapticNotification(type: NotificationType): void {
@@ -212,7 +231,17 @@ export function hapticNotification(type: NotificationType): void {
     return;
   }
 
-  runNative(() => app.HapticFeedback?.notificationOccurred(type));
+  runNative(() => app.HapticFeedback?.notificationOccurred?.(type));
+}
+
+export function hapticSelection(): void {
+  const app = getWebApp();
+
+  if (!app || !supportsVersion(app, "6.1")) {
+    return;
+  }
+
+  runNative(() => app.HapticFeedback?.selectionChanged?.());
 }
 
 export async function copyText(text: string): Promise<boolean> {

@@ -1,7 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 
 import { ApiError, createExpense, updateExpense } from "../api";
-import { hapticImpact, hapticNotification } from "../telegram";
+import {
+  hapticImpact,
+  hapticNotification,
+  hapticSelection,
+} from "../telegram";
 import type {
   CreateExpenseRequest,
   ExpenseDTO,
@@ -82,7 +86,7 @@ interface Distribution {
 }
 
 const MODES: ReadonlyArray<{ value: SplitMode; label: string }> = [
-  { value: "by_family_auto", label: "Все активные" },
+  { value: "by_family_auto", label: "На всех" },
   { value: "selected", label: "Выбранные" },
   { value: "custom_weights", label: "Свои доли" },
   { value: "exact_amounts", label: "Точные суммы" },
@@ -532,9 +536,12 @@ function ExpenseEditor(props: ExpenseFormScreenProps) {
   const [awaitingReload, setAwaitingReload] = useState(false);
   const [serverError, setServerError] = useState("");
   const [confirmReset, setConfirmReset] = useState(false);
+  const [submitAttempted, setSubmitAttempted] = useState(false);
   const [saved, setSaved] = useState(false);
   const [showDateField, setShowDateField] = useState(false);
 
+  const amountInputRef = useRef<HTMLInputElement>(null);
+  const autoAmountSynced = useRef(false);
   const lock = useRef(false);
   const mounted = useRef(true);
   const completed = useRef(false);
@@ -547,6 +554,21 @@ function ExpenseEditor(props: ExpenseFormScreenProps) {
     !saved &&
     (pending !== null || restored || JSON.stringify(form) !== JSON.stringify(initial));
 
+  const hasEnteredData =
+    !saved &&
+    (baseExpense
+      ? dirty
+      : pending !== null ||
+        restored ||
+        form.amount.trim().length > 0 ||
+        form.description.trim().length > 0 ||
+        form.selectedIds.length > 0 ||
+        Object.values(form.customWeights).some((value) => value.trim().length > 0) ||
+        Object.values(form.exactAmounts).some((value) => value.trim().length > 0) ||
+        form.needsReview ||
+        form.dateTime !== initial.dateTime ||
+        form.payerId !== initial.payerId);
+
   useEffect(() => {
     mounted.current = true;
 
@@ -555,6 +577,12 @@ function ExpenseEditor(props: ExpenseFormScreenProps) {
       dirtyCallback.current(false);
       busyCallback.current?.(false);
     };
+  }, []);
+
+  useEffect(() => {
+    if (!baseExpense && !pending && !conflict && trip.status === "active") {
+      amountInputRef.current?.focus({ preventScroll: true });
+    }
   }, []);
 
   useEffect(() => {
@@ -718,6 +746,13 @@ function ExpenseEditor(props: ExpenseFormScreenProps) {
   const payer = members.find((member) => member.id === form.payerId);
   const exact = form.mode === "exact_amounts";
   const remaining = amount === null ? null : amount - distribution.exactTotal;
+  const exactHasKopecks =
+    distribution.exactTotal % 100 !== 0 ||
+    (amount !== null && amount % 100 !== 0);
+  const exactOverflow = remaining !== null && remaining < 0;
+  const hasExactErrors = Object.keys(distribution.errors).length > 0;
+  const exactMatched =
+    remaining === 0 && distribution.exactTotal > 0 && !hasExactErrors;
   const dateExpanded = showDateField || spentAt === null;
   const hasCustomDate =
     !!baseExpense || form.dateTime !== initial.dateTime;
@@ -725,7 +760,11 @@ function ExpenseEditor(props: ExpenseFormScreenProps) {
     hasCustomDate && spentAt !== null
       ? formatTimestamp(spentAt, trip.timezone)
       : "Сейчас";
-  const hasPreview = Object.keys(distribution.allocations).length > 0;
+  const hasPreview =
+    Object.keys(distribution.allocations).length > 0 &&
+    (pending !== null ||
+      form.mode === "by_family_auto" ||
+      form.mode === "selected");
 
   const editable =
     trip.status === "active" &&
@@ -745,31 +784,47 @@ function ExpenseEditor(props: ExpenseFormScreenProps) {
     !distribution.error &&
     !conflict;
 
-  function reset(): void {
-    if (lock.current) {
-      return;
-    }
+  const hardDisabled =
+    busy ||
+    saved ||
+    !editable ||
+    conflict ||
+    (!pending && !!baseExpense && !dirty);
 
-    if (!confirmReset) {
-      setConfirmReset(true);
-      hapticImpact("medium");
-      return;
-    }
+  const visuallyDisabled = hardDisabled || (!pending && !valid);
 
+  function executeReset(): void {
     if (!baseExpense) {
       removeDraft(form.idempotency_key);
     }
 
     const next = buildForm(tripDetail, baseExpense);
 
+    autoAmountSynced.current = false;
     setForm(next);
     setInitial(next);
     setRestored(false);
     setPending(null);
     setServerError("");
     setConfirmReset(false);
+    setSubmitAttempted(false);
     dirtyCallback.current(false);
-    onToast(baseExpense ? "Изменения отменены." : "Черновик сброшен.");
+    hapticSelection();
+    onToast(baseExpense ? "Изменения сброшены." : "Форма очищена.");
+  }
+
+  function reset(): void {
+    if (lock.current) {
+      return;
+    }
+
+    if (pending) {
+      setConfirmReset(true);
+      hapticImpact("medium");
+      return;
+    }
+
+    executeReset();
   }
 
   async function reload(): Promise<void> {
@@ -801,20 +856,23 @@ function ExpenseEditor(props: ExpenseFormScreenProps) {
   }
 
   async function save(): Promise<void> {
-    if (
-      lock.current ||
-      completed.current ||
-      !editable ||
-      conflict ||
-      (!pending && !valid)
-    ) {
+    if (lock.current || completed.current || !editable || conflict) {
+      return;
+    }
+
+    if (!pending && !valid) {
+      setSubmitAttempted(true);
+      hapticNotification("warning");
       return;
     }
 
     if (!pending && (amount === null || spentAt === null || !payer)) {
+      setSubmitAttempted(true);
+      hapticNotification("warning");
       return;
     }
 
+    hapticImpact("light");
     lock.current = true;
     setBusy(true);
     setServerError("");
@@ -932,7 +990,48 @@ function ExpenseEditor(props: ExpenseFormScreenProps) {
           </h1>
           <p class="page-subtitle">{trip.name}</p>
         </div>
+
+        {hasEnteredData && !conflict && (
+          <button
+            type="button"
+            class="btn btn-link header-clear-link"
+            disabled={busy}
+            onClick={reset}
+          >
+            Очистить
+          </button>
+        )}
       </header>
+
+      {confirmReset && pending && (
+        <div class="alert-warn stack-sm" role="alert">
+          <p>
+            Проверьте, не появилась ли трата в списке. После очистки повторная
+            отправка получит новый идентификатор.
+          </p>
+          <div class="button-row">
+            <button
+              type="button"
+              class="btn btn-secondary btn-sm"
+              disabled={busy}
+              onClick={() => {
+                hapticSelection();
+                setConfirmReset(false);
+              }}
+            >
+              Отмена
+            </button>
+            <button
+              type="button"
+              class="btn btn-danger btn-sm"
+              disabled={busy}
+              onClick={executeReset}
+            >
+              Подтвердить очистку
+            </button>
+          </div>
+        </div>
+      )}
 
       {!editable && (
         <div class="alert-warn" role="alert">
@@ -996,6 +1095,7 @@ function ExpenseEditor(props: ExpenseFormScreenProps) {
             <label class="field">
               <span>Сумма, ₽</span>
               <input
+                ref={amountInputRef}
                 class="amount-input"
                 type="text"
                 inputMode="decimal"
@@ -1003,14 +1103,22 @@ function ExpenseEditor(props: ExpenseFormScreenProps) {
                 placeholder="0"
                 maxLength={4096}
                 value={form.amount}
-                aria-invalid={!parsedAmount.ok && form.amount.length > 0}
-                onInput={(event) => change({ amount: event.currentTarget.value })}
+                aria-invalid={
+                  !parsedAmount.ok && (form.amount.length > 0 || submitAttempted)
+                }
+                onInput={(event) => {
+                  autoAmountSynced.current = false;
+                  change({ amount: event.currentTarget.value });
+                }}
               />
               {parsedAmount.ok && form.amount.includes("+") ? (
                 <span class="text-small text-accent" aria-live="polite">
-                  Итого: {formatRubles(parsedAmount.value)}
+                  Итого:{" "}
+                  {formatRubles(parsedAmount.value, {
+                    exact: parsedAmount.value % 100 !== 0,
+                  })}
                 </span>
-              ) : !parsedAmount.ok && form.amount ? (
+              ) : !parsedAmount.ok && (form.amount || submitAttempted) ? (
                 <span class="field-error" aria-live="polite">
                   {parsedAmount.error}
                 </span>
@@ -1024,13 +1132,18 @@ function ExpenseEditor(props: ExpenseFormScreenProps) {
                 placeholder="Например, продукты на ужин"
                 maxLength={300}
                 value={form.description}
+                aria-invalid={
+                  !form.description.trim() &&
+                  (form.description.length > 0 || submitAttempted)
+                }
                 onInput={(event) =>
                   change({ description: event.currentTarget.value })
                 }
               />
-              {form.description.length > 0 && !form.description.trim() && (
-                <span class="field-error">Введите описание траты.</span>
-              )}
+              {!form.description.trim() &&
+                (form.description.length > 0 || submitAttempted) && (
+                  <span class="field-error">Введите описание траты.</span>
+                )}
             </label>
 
             <div class="field">
@@ -1047,7 +1160,7 @@ function ExpenseEditor(props: ExpenseFormScreenProps) {
                     class="chip"
                     aria-pressed={form.payerId === member.id}
                     onClick={() => {
-                      hapticImpact();
+                      hapticSelection();
                       change({ payerId: member.id });
                     }}
                   >
@@ -1058,7 +1171,7 @@ function ExpenseEditor(props: ExpenseFormScreenProps) {
                 ))}
               </div>
 
-              {!payer && (
+              {!payer && (members.length === 0 || submitAttempted) && (
                 <span class="field-error">
                   {members.length === 0
                     ? "Сначала добавьте участников поездки."
@@ -1129,7 +1242,7 @@ function ExpenseEditor(props: ExpenseFormScreenProps) {
                   class="switch-input"
                   checked={form.needsReview}
                   onChange={(event) => {
-                    hapticImpact();
+                    hapticSelection();
                     change({ needsReview: event.currentTarget.checked });
                   }}
                 />
@@ -1147,7 +1260,8 @@ function ExpenseEditor(props: ExpenseFormScreenProps) {
                   type="button"
                   aria-pressed={form.mode === mode.value}
                   onClick={() => {
-                    hapticImpact();
+                    hapticSelection();
+                    setSubmitAttempted(false);
                     change({ mode: mode.value });
                   }}
                 >
@@ -1169,7 +1283,10 @@ function ExpenseEditor(props: ExpenseFormScreenProps) {
                     type="button"
                     class="chip"
                     aria-pressed={form.selectedMode === "family"}
-                    onClick={() => change({ selectedMode: "family" })}
+                    onClick={() => {
+                      hapticSelection();
+                      change({ selectedMode: "family" });
+                    }}
                   >
                     По размеру семьи
                   </button>
@@ -1177,7 +1294,10 @@ function ExpenseEditor(props: ExpenseFormScreenProps) {
                     type="button"
                     class="chip"
                     aria-pressed={form.selectedMode === "equal"}
-                    onClick={() => change({ selectedMode: "equal" })}
+                    onClick={() => {
+                      hapticSelection();
+                      change({ selectedMode: "equal" });
+                    }}
                   >
                     Поровну 1:1
                   </button>
@@ -1186,7 +1306,10 @@ function ExpenseEditor(props: ExpenseFormScreenProps) {
                       type="button"
                       class="chip"
                       aria-pressed={form.selectedMode === "saved"}
-                      onClick={() => change({ selectedMode: "saved" })}
+                      onClick={() => {
+                        hapticSelection();
+                        change({ selectedMode: "saved" });
+                      }}
                     >
                       Сохранённые доли
                     </button>
@@ -1197,16 +1320,20 @@ function ExpenseEditor(props: ExpenseFormScreenProps) {
                   <button
                     type="button"
                     class="btn btn-ghost"
-                    onClick={() =>
-                      change({ selectedIds: members.map((member) => member.id) })
-                    }
+                    onClick={() => {
+                      hapticSelection();
+                      change({ selectedIds: members.map((member) => member.id) });
+                    }}
                   >
                     Выбрать всех
                   </button>
                   <button
                     type="button"
                     class="btn btn-ghost"
-                    onClick={() => change({ selectedIds: [] })}
+                    onClick={() => {
+                      hapticSelection();
+                      change({ selectedIds: [] });
+                    }}
                   >
                     Снять выбор
                   </button>
@@ -1226,6 +1353,7 @@ function ExpenseEditor(props: ExpenseFormScreenProps) {
                           type="checkbox"
                           checked={checked}
                           onChange={(event) => {
+                            hapticSelection();
                             const ids = new Set(form.selectedIds);
 
                             if (event.currentTarget.checked) {
@@ -1243,7 +1371,11 @@ function ExpenseEditor(props: ExpenseFormScreenProps) {
                             ? " · вне периода"
                             : ""}
                         </span>
-                        <span class="muted">{formatPersons(weight)}</span>
+                        <span class="muted text-small nowrap-chunk">
+                          {form.selectedMode === "equal"
+                            ? "1 доля"
+                            : formatPersonsLabel(weight)}
+                        </span>
                       </label>
                     );
                   })}
@@ -1263,10 +1395,19 @@ function ExpenseEditor(props: ExpenseFormScreenProps) {
                   {members.map((member) => {
                     const values = exact ? form.exactAmounts : form.customWeights;
                     const issue = distribution.errors[member.id];
+                    const weightedAlloc = !exact
+                      ? distribution.allocations[member.id]
+                      : undefined;
 
                     return (
-                      <div key={member.id}>
-                        <label class="share-row">
+                      <div key={member.id} class="share-item">
+                        <label
+                          class={
+                            exact
+                              ? "share-row"
+                              : "share-row share-row-weighted"
+                          }
+                        >
                           <span class="share-name">{member.display_name}</span>
                           <input
                             type="text"
@@ -1282,13 +1423,61 @@ function ExpenseEditor(props: ExpenseFormScreenProps) {
                                 [member.id]: event.currentTarget.value,
                               };
 
-                              change(
-                                exact
-                                  ? { exactAmounts: next }
-                                  : { customWeights: next },
-                              );
+                              if (exact) {
+                                const topEmptyOrZero =
+                                  !form.amount.trim() ||
+                                  /^0+(?:[.,]0{1,2})?$/.test(form.amount.trim());
+                                const shouldSync =
+                                  autoAmountSynced.current || topEmptyOrZero;
+
+                                if (shouldSync) {
+                                  let total = 0;
+
+                                  for (const item of members) {
+                                    const raw = (next[item.id] ?? "").trim();
+                                    if (!raw || /^0+(?:[.,]0{1,2})?$/.test(raw)) {
+                                      continue;
+                                    }
+                                    const parsed = parseAmountKopecks(raw);
+                                    if (parsed.ok) {
+                                      total += parsed.value;
+                                    }
+                                  }
+
+                                  if (total > 0) {
+                                    autoAmountSynced.current = true;
+                                    change({
+                                      exactAmounts: next,
+                                      amount: kopecksToInput(total),
+                                    });
+                                  } else if (autoAmountSynced.current) {
+                                    autoAmountSynced.current = false;
+                                    change({ exactAmounts: next, amount: "" });
+                                  } else {
+                                    change({ exactAmounts: next });
+                                  }
+                                } else {
+                                  change({ exactAmounts: next });
+                                }
+                              } else {
+                                change({ customWeights: next });
+                              }
                             }}
                           />
+                          {!exact && (
+                            <span
+                              class={
+                                weightedAlloc != null && weightedAlloc > 0
+                                  ? "share-calc active"
+                                  : "share-calc"
+                              }
+                              aria-live="polite"
+                            >
+                              {weightedAlloc != null && weightedAlloc > 0
+                                ? `= ${formatRubles(weightedAlloc)}`
+                                : "—"}
+                            </span>
+                          )}
                         </label>
                         {issue && <p class="field-error">{issue}</p>}
                       </div>
@@ -1298,24 +1487,59 @@ function ExpenseEditor(props: ExpenseFormScreenProps) {
 
                 {exact && (
                   <div
-                    class={`live-preview ${remaining === 0 ? "valid" : "invalid"}`}
+                    class={
+                      exactOverflow
+                        ? "exact-summary is-overflow"
+                        : exactMatched
+                          ? "exact-summary is-valid"
+                          : "exact-summary"
+                    }
                     aria-live="polite"
                   >
-                    <div class="preview-row">
-                      <span>Распределено</span>
-                      <strong>{formatRubles(distribution.exactTotal)}</strong>
-                    </div>
-                    {remaining !== null && (
-                      <div class="preview-total">
-                        <span>
-                          {remaining === 0
-                            ? "Сумма совпадает"
-                            : remaining > 0
-                              ? "Осталось"
-                              : "Превышение"}
-                        </span>
-                        <strong>{formatRubles(Math.abs(remaining))}</strong>
-                      </div>
+                    {amount !== null && remaining !== null ? (
+                      <>
+                        Распределено{" "}
+                        <strong>
+                          {formatRubles(distribution.exactTotal, {
+                            withCurrency: false,
+                            exact: exactHasKopecks,
+                          })}
+                        </strong>{" "}
+                        из{" "}
+                        <strong>
+                          {formatRubles(amount, { exact: exactHasKopecks })}
+                        </strong>
+                        {remaining > 0 ? (
+                          <>
+                            {" "}· осталось{" "}
+                            <strong>
+                              {formatRubles(remaining, {
+                                exact: exactHasKopecks,
+                              })}
+                            </strong>
+                          </>
+                        ) : remaining === 0 && !hasExactErrors ? (
+                          <> · сходится</>
+                        ) : remaining < 0 ? (
+                          <>
+                            {" "}· превышение{" "}
+                            <strong>
+                              {formatRubles(Math.abs(remaining), {
+                                exact: exactHasKopecks,
+                              })}
+                            </strong>
+                          </>
+                        ) : null}
+                      </>
+                    ) : (
+                      <>
+                        Распределено{" "}
+                        <strong>
+                          {formatRubles(distribution.exactTotal, {
+                            exact: exactHasKopecks,
+                          })}
+                        </strong>
+                      </>
                     )}
                   </div>
                 )}
@@ -1326,9 +1550,13 @@ function ExpenseEditor(props: ExpenseFormScreenProps) {
               <div class="alert-error" role="alert">{activeResult.error}</div>
             )}
 
-            {distribution.error && spentAt !== null && (
-              <div class="alert-warn" role="alert">{distribution.error}</div>
-            )}
+            {distribution.error &&
+              spentAt !== null &&
+              (submitAttempted ||
+                form.mode === "by_family_auto" ||
+                Object.keys(distribution.errors).length > 0) && (
+                <div class="alert-warn" role="alert">{distribution.error}</div>
+              )}
 
             {hasPreview && (
               <div class="inline-preview" aria-live="polite">
@@ -1387,50 +1615,15 @@ function ExpenseEditor(props: ExpenseFormScreenProps) {
           <div class="alert-error" role="alert">{serverError}</div>
         )}
 
-        {dirty && !conflict && (
-          <div class="stack-sm">
-            {confirmReset && (
-              <div class="alert-warn">
-                {pending
-                  ? "Проверьте, не появилась ли трата в списке. После сброса повторная отправка получит новый идентификатор."
-                  : "Несохранённые изменения будут потеряны."}
-              </div>
-            )}
-
-            <div class="button-row">
-              <button
-                type="button"
-                class="btn btn-danger-light"
-                disabled={busy}
-                onClick={reset}
-              >
-                {confirmReset
-                  ? "Подтвердить сброс"
-                  : baseExpense
-                    ? "Сбросить изменения"
-                    : "Сбросить черновик"}
-              </button>
-
-              {confirmReset && (
-                <button
-                  type="button"
-                  class="btn btn-secondary"
-                  disabled={busy}
-                  onClick={() => setConfirmReset(false)}
-                >
-                  Не сбрасывать
-                </button>
-              )}
-            </div>
-          </div>
-        )}
-
         <div class="sticky-actions">
           <button
             type="button"
             class="btn btn-secondary"
             disabled={busy}
-            onClick={onCancel}
+            onClick={() => {
+              hapticImpact("light");
+              onCancel();
+            }}
           >
             Отмена
           </button>
@@ -1438,13 +1631,8 @@ function ExpenseEditor(props: ExpenseFormScreenProps) {
           <button
             type="submit"
             class="btn btn-primary"
-            disabled={
-              busy ||
-              saved ||
-              !editable ||
-              conflict ||
-              (!pending && (!valid || (!!baseExpense && !dirty)))
-            }
+            disabled={hardDisabled}
+            aria-disabled={visuallyDisabled ? "true" : undefined}
           >
             {busy
               ? "Сохранение…"

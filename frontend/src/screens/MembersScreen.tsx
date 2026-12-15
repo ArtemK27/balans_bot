@@ -4,11 +4,14 @@ import {
   ApiError,
   createTrip,
   joinTrip,
-  leaveTrip,
   updateMember,
 } from "../api";
 import { TimezoneField, validTimezone } from "../components/TimezoneField";
-import { hapticImpact, hapticNotification } from "../telegram";
+import {
+  hapticImpact,
+  hapticNotification,
+  hapticSelection,
+} from "../telegram";
 import type {
   BootstrapResponse,
   MemberDTO,
@@ -61,10 +64,7 @@ interface MemberDraft {
 type Action =
   | "create"
   | "join"
-  | "leave"
   | "member";
-
-type Confirmation = "leave" | null;
 
 function createPeriodDraft(
   period: PeriodDTO,
@@ -239,7 +239,6 @@ function MembersContent(props: MembersScreenProps) {
   );
   const [editor, setEditor] = useState<MemberDraft | null>(null);
   const [openPeriods, setOpenPeriods] = useState<Record<number, boolean>>({});
-  const [confirmation, setConfirmation] = useState<Confirmation>(null);
   const [busy, setBusy] = useState<Action | null>(null);
   const [error, setError] = useState<{
     action: Action;
@@ -310,7 +309,6 @@ function MembersContent(props: MembersScreenProps) {
     lock.current = true;
     setBusy(action);
     setError(null);
-    setConfirmation(null);
 
     let result: TripDetailResponse;
 
@@ -356,7 +354,6 @@ function MembersContent(props: MembersScreenProps) {
       return;
     }
 
-    setConfirmation(null);
     setError(null);
 
     const initialQuick =
@@ -587,6 +584,7 @@ function MembersContent(props: MembersScreenProps) {
       }
     }
 
+    hapticSelection();
     setEditor({
       ...editor,
       advancedPeriods: opening,
@@ -689,10 +687,25 @@ function MembersContent(props: MembersScreenProps) {
   if (!detail) {
     if (bootstrap.active_trip_id !== null && tripDetail === null) {
       return (
-        <section class="screen">
-          <div class="loading-state" role="status">
-            <span class="spinner" />
-            <p>Загружаем активную поездку…</p>
+        <section class="screen" role="status" aria-label="Загружаем активную поездку">
+          <span class="sr-only">Загружаем активную поездку…</span>
+          <div class="stack-sm">
+            <div class="skeleton skeleton-title" />
+            <div class="skeleton skeleton-label" />
+          </div>
+          <div class="list skeleton-list">
+            <div class="skeleton-list-row">
+              <div class="skeleton skeleton-line-lg" />
+              <div class="skeleton skeleton-line-sm" />
+            </div>
+            <div class="skeleton-list-row">
+              <div class="skeleton skeleton-line-md" />
+              <div class="skeleton skeleton-line-sm" />
+            </div>
+            <div class="skeleton-list-row">
+              <div class="skeleton skeleton-line-md" />
+              <div class="skeleton skeleton-line-sm" />
+            </div>
           </div>
         </section>
       );
@@ -745,6 +758,7 @@ function MembersContent(props: MembersScreenProps) {
                       type="checkbox"
                       checked={copyFamilies}
                       onChange={(event) => {
+                        hapticSelection();
                         setCopyFamilies(event.currentTarget.checked);
                         clearError("create");
                       }}
@@ -805,6 +819,7 @@ function MembersContent(props: MembersScreenProps) {
       ];
 
   function togglePeriods(memberId: number): void {
+    hapticSelection();
     setOpenPeriods((current) => ({
       ...current,
       [memberId]: !current[memberId],
@@ -878,14 +893,20 @@ function MembersContent(props: MembersScreenProps) {
                     <button
                       type="button"
                       aria-pressed={startMode === "trip_start"}
-                      onClick={() => setStartMode("trip_start")}
+                      onClick={() => {
+                        hapticSelection();
+                        setStartMode("trip_start");
+                      }}
                     >
                       С начала
                     </button>
                     <button
                       type="button"
                       aria-pressed={startMode === "now"}
-                      onClick={() => setStartMode("now")}
+                      onClick={() => {
+                        hapticSelection();
+                        setStartMode("now");
+                      }}
                     >
                       С текущего момента
                     </button>
@@ -992,97 +1013,68 @@ function MembersContent(props: MembersScreenProps) {
                           </div>
                         </div>
 
-                        <div class="member-row-actions">
-                          {isMe &&
-                            detail.viewer_is_active &&
-                            confirmation !== "leave" && (
-                              <button
-                                type="button"
-                                class="btn btn-link btn-ghost-danger btn-sm"
-                                disabled={busy !== null || editor !== null}
-                                onClick={() => {
-                                  clearError("leave");
-                                  setConfirmation("leave");
-                                  hapticImpact("medium");
-                                }}
-                              >
-                                {busy === "leave" ? "Выход…" : "Выйти"}
-                              </button>
-                            )}
-
-                          {admin && (
+                        {admin && (
+                          <div class="member-row-actions">
                             <button
                               type="button"
-                              class="btn btn-secondary btn-xs"
+                              class="member-edit-btn"
+                              aria-label={`Изменить ${member.display_name}`}
                               disabled={busy !== null || editor !== null}
                               onClick={() => openEditor(member)}
                             >
-                              Изм.
-                            </button>
-                          )}
-                        </div>
-                      </div>
-
-                      {periodsExpanded && (
-                        <div class="stack-sm disclosure-body" id={periodsId}>
-                          {member.periods.length === 0 ? (
-                            <p class="muted text-small">Периодов участия нет.</p>
-                          ) : (
-                            [...member.periods]
-                              .sort((a, b) => a.start_at - b.start_at)
-                              .map((period) => (
-                                <div key={period.id} class="period-row">
-                                  <span class="period-dates">
-                                    {formatTimestamp(period.start_at, trip.timezone)}
-                                    {" — "}
-                                    {period.end_at === null
-                                      ? "сейчас"
-                                      : formatTimestamp(period.end_at, trip.timezone)}
-                                  </span>
-                                  <span class="period-count">
-                                    {formatPersonsLabel(period.persons_x100)}
-                                  </span>
-                                </div>
-                              ))
-                          )}
-                        </div>
-                      )}
-
-                      {isMe && confirmation === "leave" && (
-                        <div class="alert-warn stack-sm">
-                          <strong>Выйти из поездки?</strong>
-                          <p>
-                            Новые общие траты не будут начисляться на вашу семью. История
-                            расчётов сохранится.
-                          </p>
-                          <div class="button-row">
-                            <button
-                              type="button"
-                              class="btn btn-secondary btn-sm"
-                              disabled={busy !== null}
-                              onClick={() => setConfirmation(null)}
-                            >
-                              Остаться
-                            </button>
-                            <button
-                              type="button"
-                              class="btn btn-danger btn-sm"
-                              disabled={busy !== null}
-                              onClick={() =>
-                                void run(
-                                  "leave",
-                                  () => leaveTrip(groupId, trip.id),
-                                  (updated) => onTripUpdated(updated, "Вы вышли из поездки."),
-                                )
-                              }
-                            >
-                              Да, выйти
+                              <svg
+                                width="17"
+                                height="17"
+                                viewBox="0 0 24 24"
+                                fill="none"
+                                stroke="currentColor"
+                                stroke-width="1.9"
+                                stroke-linecap="round"
+                                stroke-linejoin="round"
+                                aria-hidden="true"
+                              >
+                                <path d="M12 20h9" />
+                                <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" />
+                              </svg>
                             </button>
                           </div>
-                        </div>
-                      )}
+                        )}
+                      </div>
 
-                      {isMe && renderError("leave")}
+                      <div
+                        class={
+                          periodsExpanded
+                            ? "collapsible is-open"
+                            : "collapsible"
+                        }
+                        id={periodsId}
+                        aria-hidden={!periodsExpanded}
+                      >
+                        <div class="collapsible-inner">
+                          <div class="stack-sm disclosure-body">
+                            {member.periods.length === 0 ? (
+                              <p class="muted text-small">Периодов участия нет.</p>
+                            ) : (
+                              [...member.periods]
+                                .sort((a, b) => a.start_at - b.start_at)
+                                .map((period) => (
+                                  <div key={period.id} class="period-row">
+                                    <span class="period-dates">
+                                      {formatTimestamp(period.start_at, trip.timezone)}
+                                      {" — "}
+                                      {period.end_at === null
+                                        ? "сейчас"
+                                        : formatTimestamp(period.end_at, trip.timezone)}
+                                    </span>
+                                    <span class="period-count">
+                                      {formatPersonsLabel(period.persons_x100)}
+                                    </span>
+                                  </div>
+                                ))
+                            )}
+                          </div>
+                        </div>
+                      </div>
                     </>
                   ) : (
                     <div class="row-title" style={{ marginBottom: "4px" }}>
@@ -1108,6 +1100,7 @@ function MembersContent(props: MembersScreenProps) {
                     return (
                       <form
                         class="stack"
+                        noValidate
                         onSubmit={(event) => {
                           event.preventDefault();
                           saveMember(member);
@@ -1186,24 +1179,26 @@ function MembersContent(props: MembersScreenProps) {
                                     <button
                                       type="button"
                                       aria-pressed={editor.quickApplyMode === "from_now"}
-                                      onClick={() =>
+                                      onClick={() => {
+                                        hapticSelection();
                                         setEditor({
                                           ...editor,
                                           quickApplyMode: "from_now",
-                                        })
-                                      }
+                                        });
+                                      }}
                                     >
                                       С этого момента
                                     </button>
                                     <button
                                       type="button"
                                       aria-pressed={editor.quickApplyMode === "all_time"}
-                                      onClick={() =>
+                                      onClick={() => {
+                                        hapticSelection();
                                         setEditor({
                                           ...editor,
                                           quickApplyMode: "all_time",
-                                        })
-                                      }
+                                        });
+                                      }}
                                     >
                                       С начала периода
                                     </button>
@@ -1246,106 +1241,115 @@ function MembersContent(props: MembersScreenProps) {
                               </svg>
                             </button>
 
-                            {editor.advancedPeriods && (
-                              <div class="period-editor-list">
-                                <span class="field-hint">
-                                  Время поездки · {editor.timezone}
-                                </span>
-
-                                {editor.periods.length === 0 && (
+                            <div
+                              class={
+                                editor.advancedPeriods
+                                  ? "collapsible is-open"
+                                  : "collapsible"
+                              }
+                              aria-hidden={!editor.advancedPeriods}
+                            >
+                              <div class="collapsible-inner">
+                                <div class="period-editor-list">
                                   <span class="field-hint">
-                                    Периодов нет — семья не участвует в общих тратах.
+                                    Время поездки · {editor.timezone}
                                   </span>
-                                )}
 
-                                {editor.periods.map((period, index) => {
-                                  const parsed = parsePersonsX100(period.persons);
+                                  {editor.periods.length === 0 && (
+                                    <span class="field-hint">
+                                      Периодов нет — семья не участвует в общих тратах.
+                                    </span>
+                                  )}
 
-                                  return (
-                                    <div key={period.key} class="period-editor-item">
-                                      <div class="period-editor-head">
-                                        <span class="period-editor-title">
-                                          Период {index + 1}
-                                        </span>
-                                        <button
-                                          type="button"
-                                          class="btn btn-link btn-ghost-danger btn-sm"
-                                          onClick={() => removePeriod(period.key)}
-                                        >
-                                          Удалить
-                                        </button>
-                                      </div>
+                                  {editor.periods.map((period, index) => {
+                                    const parsed = parsePersonsX100(period.persons);
 
-                                      <label class="field">
-                                        <span>Человек</span>
-                                        <input
-                                          type="text"
-                                          inputMode="decimal"
-                                          autoComplete="off"
-                                          maxLength={32}
-                                          value={period.persons}
-                                          aria-invalid={!parsed.ok}
-                                          onInput={(event) =>
-                                            changePeriod(period.key, {
-                                              persons: event.currentTarget.value,
-                                            })
-                                          }
-                                        />
-                                        {!parsed.ok && (
-                                          <span class="field-error">{parsed.error}</span>
+                                    return (
+                                      <div key={period.key} class="period-editor-item">
+                                        <div class="period-editor-head">
+                                          <span class="period-editor-title">
+                                            Период {index + 1}
+                                          </span>
+                                          <button
+                                            type="button"
+                                            class="btn btn-link btn-ghost-danger btn-sm"
+                                            onClick={() => removePeriod(period.key)}
+                                          >
+                                            Удалить
+                                          </button>
+                                        </div>
+
+                                        <label class="field">
+                                          <span>Человек</span>
+                                          <input
+                                            type="text"
+                                            inputMode="decimal"
+                                            autoComplete="off"
+                                            maxLength={32}
+                                            value={period.persons}
+                                            aria-invalid={!parsed.ok}
+                                            onInput={(event) =>
+                                              changePeriod(period.key, {
+                                                persons: event.currentTarget.value,
+                                              })
+                                            }
+                                          />
+                                          {!parsed.ok && (
+                                            <span class="field-error">{parsed.error}</span>
+                                          )}
+                                        </label>
+
+                                        <label class="field">
+                                          <span>Начало</span>
+                                          <input
+                                            type="datetime-local"
+                                            required
+                                            value={period.start}
+                                            onInput={(event) =>
+                                              changePeriod(period.key, {
+                                                start: event.currentTarget.value,
+                                              })
+                                            }
+                                          />
+                                        </label>
+
+                                        <label class="field">
+                                          <span>Окончание</span>
+                                          <input
+                                            type="datetime-local"
+                                            value={period.end}
+                                            onInput={(event) =>
+                                              changePeriod(period.key, {
+                                                end: event.currentTarget.value,
+                                              })
+                                            }
+                                          />
+                                        </label>
+
+                                        {period.end && (
+                                          <button
+                                            type="button"
+                                            class="btn btn-link btn-sm"
+                                            style={{ alignSelf: "flex-start" }}
+                                            onClick={() => changePeriod(period.key, { end: "" })}
+                                          >
+                                            Сделать бессрочным
+                                          </button>
                                         )}
-                                      </label>
+                                      </div>
+                                    );
+                                  })}
 
-                                      <label class="field">
-                                        <span>Начало</span>
-                                        <input
-                                          type="datetime-local"
-                                          required
-                                          value={period.start}
-                                          onInput={(event) =>
-                                            changePeriod(period.key, {
-                                              start: event.currentTarget.value,
-                                            })
-                                          }
-                                        />
-                                      </label>
-
-                                      <label class="field">
-                                        <span>Окончание</span>
-                                        <input
-                                          type="datetime-local"
-                                          value={period.end}
-                                          onInput={(event) =>
-                                            changePeriod(period.key, {
-                                              end: event.currentTarget.value,
-                                            })
-                                          }
-                                        />
-                                      </label>
-
-                                      {period.end && (
-                                        <button
-                                          type="button"
-                                          class="btn btn-link btn-sm"
-                                          style={{ alignSelf: "flex-start" }}
-                                          onClick={() => changePeriod(period.key, { end: "" })}
-                                        >
-                                          Сделать бессрочным
-                                        </button>
-                                      )}
-                                    </div>
-                                  );
-                                })}
-
-                                <button
-                                  type="button"
-                                  class="btn btn-secondary btn-sm btn-block"
-                                  onClick={addPeriod}
-                                >
-                                  + Добавить период
-                                </button>
+                                  <button
+                                    type="button"
+                                    class="btn btn-secondary btn-sm btn-block"
+                                    onClick={addPeriod}
+                                  >
+                                    + Добавить период
+                                  </button>
+                                </div>
                               </div>
-                            )}
+                            </div>
                           </div>
 
                           {renderError("member")}
