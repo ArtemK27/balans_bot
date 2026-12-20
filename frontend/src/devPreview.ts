@@ -265,7 +265,7 @@ function applyPreviewTheme(mode: "dark" | "light"): void {
     ${themeVars}
     html.dev-preview {
       --page-padding: 12px;
-      --nav-height: 58px;
+      --nav-height: 68px;
     }
     html.dev-preview .screen,
     html.dev-preview .page {
@@ -296,7 +296,7 @@ function applyPreviewTheme(mode: "dark" | "light"): void {
       html.dev-preview .bottom-nav {
         max-width: 390px;
         margin-inline: auto;
-        padding-inline: 6px;
+        padding-inline: 12px;
       }
     }
   `;

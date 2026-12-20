@@ -37,29 +37,163 @@ import { OverviewScreen } from "./screens/OverviewScreen";
 import { TripScreen } from "./screens/TripScreen";
 
 const tabs = [
-  [
-    "overview",
-    "Обзор",
-    "M3 10 12 3l9 7v11h-7v-7h-4v7H3Z",
-  ],
-  [
-    "expenses",
-    "Траты",
-    "M5 3h14v18l-3.5-2-3.5 2-3.5-2L5 21ZM9 8h6M9 12h4",
-  ],
-  [
-    "trip",
-    "Поездка",
-    "M4 7h16a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2ZM9 7V5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2M2 12h20",
-  ],
-  [
-    "archive",
-    "Архив",
-    "M3 4h18v5H3ZM5 9v11h14V9M10 13h4",
-  ],
+  ["overview", "Обзор"],
+  ["expenses", "Траты"],
+  ["trip", "Поездка"],
+  ["archive", "Архив"],
 ] as const;
 
 type Tab = (typeof tabs)[number][0];
+
+function NavIcon({ id, active }: { id: Tab; active: boolean }) {
+  const cls = active ? "nav-icon is-filled" : "nav-icon";
+
+  switch (id) {
+    case "overview":
+      return active ? (
+        <svg
+          key="filled"
+          class={cls}
+          width="22"
+          height="22"
+          viewBox="0 0 24 24"
+          fill="currentColor"
+          aria-hidden="true"
+        >
+          <path d="M11.36 2.38a1 1 0 0 1 1.28 0l8.5 7.08A1 1 0 0 1 21.5 10.2V20a1.5 1.5 0 0 1-1.5 1.5h-5a1 1 0 0 1-1-1v-5.5h-4v5.5a1 1 0 0 1-1 1H4A1.5 1.5 0 0 1 2.5 20v-9.8a1 1 0 0 1 .36-.74l8.5-7.08Z" />
+        </svg>
+      ) : (
+        <svg
+          key="outline"
+          class={cls}
+          width="22"
+          height="22"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5.5v-6.5h-5V21H4a1 1 0 0 1-1-1v-9.5Z" />
+        </svg>
+      );
+
+    case "expenses":
+      return active ? (
+        <svg
+          key="filled"
+          class={cls}
+          width="22"
+          height="22"
+          viewBox="0 0 24 24"
+          fill="currentColor"
+          aria-hidden="true"
+        >
+          <path
+            fill-rule="evenodd"
+            clip-rule="evenodd"
+            d="M5 2.5A1 1 0 0 0 4 3.5V21a.8.8 0 0 0 1.2.7L8.5 19.8l3.1 1.8a.8.8 0 0 0 .8 0l3.1-1.8 3.3 1.9A.8.8 0 0 0 20 21V3.5a1 1 0 0 0-1-1H5Zm3.2 6a.9.9 0 0 1 .9-.9h5.8a.9.9 0 1 1 0 1.8H9.1a.9.9 0 0 1-.9-.9Zm0 4.2a.9.9 0 0 1 .9-.9h3.6a.9.9 0 1 1 0 1.8H9.1a.9.9 0 0 1-.9-.9Z"
+          />
+        </svg>
+      ) : (
+        <svg
+          key="outline"
+          class={cls}
+          width="22"
+          height="22"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M5 3h14v18l-3.5-2-3.5 2-3.5-2L5 21V3Z" />
+          <path d="M9 8.5h6M9 12.5h4" />
+        </svg>
+      );
+
+    case "trip":
+      return active ? (
+        <svg
+          key="filled"
+          class={cls}
+          width="22"
+          height="22"
+          viewBox="0 0 24 24"
+          fill="currentColor"
+          aria-hidden="true"
+        >
+          <path
+            d="M8.5 7V5a2.5 2.5 0 0 1 2.5-2.5h2A2.5 2.5 0 0 1 15.5 5v2"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+          />
+          <path d="M5 6.5h14A2.5 2.5 0 0 1 21.5 9v2.2h-7.8v-.3a.8.8 0 0 0-.8-.8h-1.8a.8.8 0 0 0-.8.8v.3H2.5V9A2.5 2.5 0 0 1 5 6.5Z" />
+          <path d="M2.5 12.6h7.8v.4a.8.8 0 0 0 .8.8h1.8a.8.8 0 0 0 .8-.8v-.4h7.8V18A2.5 2.5 0 0 1 19 20.5H5A2.5 2.5 0 0 1 2.5 18v-5.4Z" />
+        </svg>
+      ) : (
+        <svg
+          key="outline"
+          class={cls}
+          width="22"
+          height="22"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <rect x="3" y="7" width="18" height="13" rx="2.5" />
+          <path d="M9 7V5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2M3 12h18" />
+        </svg>
+      );
+
+    case "archive":
+      return active ? (
+        <svg
+          key="filled"
+          class={cls}
+          width="22"
+          height="22"
+          viewBox="0 0 24 24"
+          fill="currentColor"
+          aria-hidden="true"
+        >
+          <rect x="2.5" y="3.5" width="19" height="5" rx="1.5" />
+          <path
+            fill-rule="evenodd"
+            clip-rule="evenodd"
+            d="M4.5 10h15v8.5a2 2 0 0 1-2 2h-11a2 2 0 0 1-2-2V10Zm5.5 3a.9.9 0 0 0 0 1.8h4a.9.9 0 1 0 0-1.8h-4Z"
+          />
+        </svg>
+      ) : (
+        <svg
+          key="outline"
+          class={cls}
+          width="22"
+          height="22"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <rect x="3" y="4" width="18" height="5" rx="1.2" />
+          <path d="M5 9v10a1.5 1.5 0 0 0 1.5 1.5h11A1.5 1.5 0 0 0 19 19V9M10 13.5h4" />
+        </svg>
+      );
+  }
+}
 
 interface AppData {
   groupId: number;
@@ -837,6 +971,7 @@ function GroupApp({
 
   const showGroupSwitcher =
     !hideBottomNav &&
+    (tab === "overview" || tab === "archive" || Boolean(error)) &&
     accessibleGroups !== null &&
     accessibleGroups.length > 1;
   const currentGroupLabel =
@@ -1139,37 +1274,33 @@ function GroupApp({
       {!hideBottomNav && (
         <nav class="bottom-nav" aria-label="Разделы">
           <div class="bottom-nav-inner">
-            {tabs.map(([id, label, path]) => (
-              <button
-                type="button"
-                key={id}
-                class={tab === id ? "nav-item active" : "nav-item"}
-                aria-current={tab === id ? "page" : undefined}
-                disabled={
-                  busy ||
-                  switchingGroup ||
-                  ((id === "expenses" || id === "trip") && !detail)
-                }
-                onClick={() => navigate(id)}
-              >
-                <svg
-                  class="nav-icon"
-                  width="24"
-                  height="24"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="1.8"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  aria-hidden="true"
+            <span
+              class="nav-indicator"
+              aria-hidden="true"
+              style={{
+                transform: `translateX(${Math.max(0, tabs.findIndex(([id]) => id === tab)) * 100}%)`,
+              }}
+            />
+            {tabs.map(([id, label]) => {
+              const isActive = tab === id;
+              return (
+                <button
+                  type="button"
+                  key={id}
+                  class={isActive ? "nav-item active" : "nav-item"}
+                  aria-current={isActive ? "page" : undefined}
+                  disabled={
+                    busy ||
+                    switchingGroup ||
+                    ((id === "expenses" || id === "trip") && !detail)
+                  }
+                  onClick={() => navigate(id)}
                 >
-                  <path d={path} />
-                </svg>
-
-                <span class="nav-label">{label}</span>
-              </button>
-            ))}
+                  <NavIcon id={id} active={isActive} />
+                  <span class="nav-label">{label}</span>
+                </button>
+              );
+            })}
           </div>
         </nav>
       )}

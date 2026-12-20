@@ -58,7 +58,7 @@
 
   --content-width: 720px;
   --page-padding: 12px;
-  --nav-height: 58px;
+  --nav-height: 68px;
 
   --safe-top: max(
     env(safe-area-inset-top, 0px),
@@ -1761,7 +1761,7 @@ button[aria-expanded="true"] .expand-chevron {
 }
 
 .member-count-active {
-  color: var(--positive);
+  color: var(--hint);
 }
 
 .member-dot {
@@ -2306,11 +2306,74 @@ input[type="checkbox"].switch-input:checked::after {
   pointer-events: none;
 }
 
+.amount-field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.refund-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 28px;
+  padding: 4px 10px;
+  margin-right: -4px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  color: var(--hint);
+  background: transparent;
+  font-size: 13px;
+  font-weight: 550;
+  line-height: 1.2;
+  white-space: nowrap;
+  transition:
+    color var(--transition),
+    background-color var(--transition),
+    transform 120ms ease;
+}
+
+.refund-toggle:active:not(:disabled) {
+  background: var(--surface-muted);
+  transform: scale(0.96);
+}
+
+.refund-toggle.is-active {
+  margin-right: 0;
+  color: var(--positive);
+  background: var(--positive-soft);
+  font-weight: 600;
+}
+
+.amount-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+}
+
+.amount-minus-prefix {
+  position: absolute;
+  left: 14px;
+  color: var(--positive);
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1;
+  pointer-events: none;
+}
+
 .amount-input {
+  width: 100%;
   min-height: 48px;
   font-size: 18px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
+}
+
+.amount-input-wrap.is-refund .amount-input {
+  padding-left: 32px;
+  border-color: color-mix(in srgb, var(--positive) 45%, var(--border));
 }
 
 .share-item + .share-item {
@@ -2523,45 +2586,75 @@ input[type="checkbox"].switch-input:checked::after {
   bottom: 0;
   left: 0;
   display: flex;
-  align-items: stretch;
-  justify-content: space-around;
-  gap: 2px;
+  justify-content: center;
   width: 100%;
-  min-height: var(--nav-offset);
-  padding-top: 6px;
-  padding-right: calc(6px + var(--safe-right));
-  padding-bottom: calc(6px + var(--safe-bottom));
-  padding-left: calc(6px + var(--safe-left));
-  border-top: 1px solid var(--separator);
-  background: var(--nav-bg);
-  box-shadow: 0 -3px 14px rgba(16, 34, 53, 0.035);
+  padding-top: 0;
+  padding-right: calc(12px + var(--safe-right));
+  padding-bottom: calc(10px + var(--safe-bottom));
+  padding-left: calc(12px + var(--safe-left));
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  pointer-events: none;
 }
 
 .bottom-nav-inner {
-  display: flex;
-  flex: 1 1 auto;
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   align-items: stretch;
-  justify-content: space-around;
-  gap: 2px;
   width: 100%;
-  max-width: var(--content-width);
-  margin-inline: auto;
+  max-width: min(var(--content-width), 460px);
+  padding: 4px;
+  border: 1px solid color-mix(in srgb, var(--text) 8%, transparent);
+  border-radius: 26px;
+  background: color-mix(in srgb, var(--nav-bg) 84%, transparent);
+  -webkit-backdrop-filter: blur(18px) saturate(1.4);
+  backdrop-filter: blur(18px) saturate(1.4);
+  box-shadow: 0 8px 24px rgba(15, 33, 55, 0.1);
+  pointer-events: auto;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .bottom-nav-inner {
+    border-color: rgba(255, 255, 255, 0.08);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.36);
+  }
+}
+
+:root[data-theme="dark"] .bottom-nav-inner {
+  border-color: rgba(255, 255, 255, 0.08);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.36);
+}
+
+.nav-indicator {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  left: 4px;
+  width: calc((100% - 8px) / 4);
+  border-radius: 22px;
+  background: var(--accent-soft);
+  pointer-events: none;
+  transition: transform 280ms cubic-bezier(0.32, 1.15, 0.45, 1);
+  will-change: transform;
 }
 
 .bottom-nav button,
 .bottom-nav a,
 .nav-item {
+  position: relative;
+  z-index: 1;
   display: flex;
-  flex: 1 1 0;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 4px;
+  gap: 3px;
   min-width: 0;
-  min-height: 50px;
+  min-height: 48px;
   padding: 4px 2px;
   border: 0;
-  border-radius: var(--radius-sm);
+  border-radius: 22px;
   color: var(--hint);
   background: transparent;
   font-size: 11px;
@@ -2570,12 +2663,12 @@ input[type="checkbox"].switch-input:checked::after {
   text-align: center;
   text-decoration: none;
   transition:
-    color var(--transition),
-    background-color var(--transition);
+    color 180ms ease,
+    transform 140ms ease;
 }
 
 .bottom-nav button:active:not(:disabled) {
-  transform: none;
+  transform: scale(0.94);
   opacity: 1;
 }
 
@@ -2584,16 +2677,33 @@ input[type="checkbox"].switch-input:checked::after {
 .bottom-nav [aria-selected="true"],
 .nav-item.active {
   color: var(--accent);
-  background: var(--accent-soft);
+  background: transparent;
   font-weight: 650;
+}
+
+@keyframes nav-icon-pop {
+  0% {
+    transform: scale(0.84) translateY(1px);
+  }
+  55% {
+    transform: scale(1.14) translateY(-1.5px);
+  }
+  100% {
+    transform: scale(1.04) translateY(-1px);
+  }
 }
 
 .bottom-nav svg,
 .nav-icon {
-  width: 23px;
-  height: 23px;
+  width: 22px;
+  height: 22px;
   font-size: 22px;
   line-height: 1;
+  transition: transform 220ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.nav-item.active .nav-icon.is-filled {
+  animation: nav-icon-pop 280ms cubic-bezier(0.32, 1.2, 0.45, 1) forwards;
 }
 
 .nav-label {
@@ -3206,7 +3316,7 @@ button .spinner {
   .bottom-nav button:hover:not(:disabled),
   .bottom-nav a:hover {
     color: var(--accent);
-    background: var(--accent-soft);
+    background: transparent;
     filter: none;
   }
 
@@ -3228,6 +3338,9 @@ button .spinner {
   button,
   .btn,
   .nav-item,
+  .nav-indicator,
+  .nav-icon,
+  .refund-toggle,
   .disclosure-chevron,
   .expand-chevron,
   .collapsible,
@@ -3242,7 +3355,8 @@ button .spinner {
   .toast,
   .modal-backdrop,
   .modal-sheet,
-  .skeleton {
+  .skeleton,
+  .nav-icon {
     animation: none !important;
   }
 }
@@ -3277,10 +3391,12 @@ button .spinner {
 /* Переключатель групп и экран выбора группы (открытие из лички / мультигруппа). */
 
 .group-bar {
+  display: flex;
+  align-items: center;
   width: 100%;
   max-width: var(--content-width);
   margin-inline: auto;
-  padding-top: calc(var(--safe-top) + 8px);
+  padding-top: calc(var(--safe-top) + 10px);
   padding-right: calc(var(--page-padding) + var(--safe-right));
   padding-bottom: 0;
   padding-left: calc(var(--page-padding) + var(--safe-left));
@@ -3292,28 +3408,33 @@ button .spinner {
 }
 
 .group-switcher-btn {
-  width: 100%;
-  min-height: 40px;
-  padding: 6px 12px 6px 8px;
-  justify-content: space-between;
-  gap: 8px;
+  width: auto;
+  max-width: 100%;
+  min-height: 32px;
+  padding: 4px 10px 4px 5px;
+  justify-content: flex-start;
+  gap: 6px;
   border: 0;
-  border-radius: var(--radius-sm);
-  color: var(--text);
-  background: var(--section-bg);
-  font-size: 14px;
-  font-weight: 600;
-  box-shadow: var(--shadow-card);
+  border-radius: var(--radius-pill);
+  color: var(--hint);
+  background: var(--surface-muted);
+  font-size: 13px;
+  font-weight: 550;
+  box-shadow: none;
+  transition:
+    background-color var(--transition),
+    transform 120ms ease;
 }
 
 .group-switcher-btn:active:not(:disabled) {
-  background: var(--surface-muted);
+  background: color-mix(in srgb, var(--text) 11%, transparent);
+  transform: scale(0.98);
 }
 
 .group-switcher-left {
   display: inline-flex;
   align-items: center;
-  gap: 9px;
+  gap: 7px;
   min-width: 0;
 }
 
@@ -3321,13 +3442,13 @@ button .spinner {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  flex: 0 0 26px;
-  width: 26px;
-  height: 26px;
+  flex: 0 0 22px;
+  width: 22px;
+  height: 22px;
   border-radius: 50%;
   color: var(--accent);
   background: var(--accent-soft);
-  font-size: 12.5px;
+  font-size: 11px;
   font-weight: 700;
   line-height: 1;
 }

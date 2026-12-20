@@ -1116,62 +1116,74 @@ function ExpenseEditor(props: ExpenseFormScreenProps) {
           disabled={busy || !!pending || !editable || conflict || saved}
         >
           <div class="card stack">
-            <div class="segmented" role="group" aria-label="Тип записи">
-              <button
-                type="button"
-                aria-pressed={form.kind === "expense"}
-                onClick={() => {
-                  hapticImpact("light");
-                  change({ kind: "expense" });
-                }}
-              >
-                Расход
-              </button>
-              <button
-                type="button"
-                aria-pressed={form.kind === "refund"}
-                onClick={() => {
-                  hapticImpact("light");
-                  change({ kind: "refund" });
-                }}
-              >
-                Возврат
-              </button>
-            </div>
+            <div class="field">
+              <div class="amount-field-head">
+                <label class="field-label" htmlFor="expense-amount-input">
+                  {form.kind === "refund" ? "Сумма возврата, ₽" : "Сумма, ₽"}
+                </label>
 
-            <label class="field">
-              <span>
-                {form.kind === "refund" ? "Сумма возврата, ₽" : "Сумма, ₽"}
-              </span>
-              <input
-                ref={amountInputRef}
-                class="amount-input"
-                type="text"
-                inputMode="decimal"
-                autoComplete="off"
-                placeholder="0"
-                maxLength={4096}
-                value={form.amount}
-                aria-invalid={
-                  !parsedAmount.ok && (form.amount.length > 0 || submitAttempted)
-                }
-                onInput={(event) => {
-                  autoAmountSynced.current = false;
-                  const raw = event.currentTarget.value;
-                  const trimmedLeading = raw.trimStart();
-                  if (
-                    trimmedLeading.startsWith("-") ||
-                    trimmedLeading.startsWith("\u2212")
-                  ) {
-                    change({
-                      kind: "refund",
-                      amount: trimmedLeading.slice(1).trimStart(),
-                    });
-                  } else {
-                    change({ amount: raw });
+                <button
+                  type="button"
+                  class={
+                    form.kind === "refund"
+                      ? "refund-toggle is-active"
+                      : "refund-toggle"
                   }
-                }}
-              />
+                  aria-pressed={form.kind === "refund"}
+                  onClick={() => {
+                    hapticImpact("light");
+                    change({
+                      kind: form.kind === "refund" ? "expense" : "refund",
+                    });
+                  }}
+                >
+                  {form.kind === "refund" ? "− Возврат ×" : "− Возврат"}
+                </button>
+              </div>
+
+              <div
+                class={
+                  form.kind === "refund"
+                    ? "amount-input-wrap is-refund"
+                    : "amount-input-wrap"
+                }
+              >
+                {form.kind === "refund" && (
+                  <span class="amount-minus-prefix" aria-hidden="true">
+                    −
+                  </span>
+                )}
+                <input
+                  id="expense-amount-input"
+                  ref={amountInputRef}
+                  class="amount-input"
+                  type="text"
+                  inputMode="decimal"
+                  autoComplete="off"
+                  placeholder="0"
+                  maxLength={4096}
+                  value={form.amount}
+                  aria-invalid={
+                    !parsedAmount.ok && (form.amount.length > 0 || submitAttempted)
+                  }
+                  onInput={(event) => {
+                    autoAmountSynced.current = false;
+                    const raw = event.currentTarget.value;
+                    const trimmedLeading = raw.trimStart();
+                    if (
+                      trimmedLeading.startsWith("-") ||
+                      trimmedLeading.startsWith("\u2212")
+                    ) {
+                      change({
+                        kind: "refund",
+                        amount: trimmedLeading.slice(1).trimStart(),
+                      });
+                    } else {
+                      change({ amount: raw });
+                    }
+                  }}
+                />
+              </div>
               {parsedAmount.ok && form.amount.includes("+") ? (
                 <span class="text-small text-accent" aria-live="polite">
                   Итого:{" "}
@@ -1184,7 +1196,7 @@ function ExpenseEditor(props: ExpenseFormScreenProps) {
                   {parsedAmount.error}
                 </span>
               ) : null}
-            </label>
+            </div>
 
             <label class="field">
               <span>Описание</span>
