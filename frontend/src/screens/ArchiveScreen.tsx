@@ -373,7 +373,11 @@ function ArchivedExpense({
               {expense.description || "Без описания"}
             </span>
 
-            <span class="amount">
+            <span
+              class={
+                expense.amount_kopecks < 0 ? "amount amount-pos" : "amount"
+              }
+            >
               {formatRubles(expense.amount_kopecks)}
             </span>
           </span>
@@ -386,6 +390,10 @@ function ArchivedExpense({
                 {formatTime(expense.spent_at, detail.trip.timezone)}
               </span>
             </span>
+
+            {expense.amount_kopecks < 0 && (
+              <span class="badge badge-success badge-xs">Возврат</span>
+            )}
 
             {expense.needs_review && (
               <span class="badge badge-warn badge-xs">Уточнить</span>

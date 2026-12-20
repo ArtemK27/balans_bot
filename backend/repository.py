@@ -52,6 +52,16 @@ class Group:
 
 
 @dataclass(frozen=True, slots=True)
+class GroupSummary:
+    group: Group
+    active_trip_id: int | None
+    active_trip_name: str | None
+    latest_trip_name: str | None
+    trips_count: int
+    last_activity_at: int
+
+
+@dataclass(frozen=True, slots=True)
 class Trip:
     id: int
     group_id: int
@@ -409,6 +419,75 @@ class TripRepository:
             )
             row = await cur.fetchone()
             return _row_to_group(row) if row is not None else None
+
+    async def list_groups_with_summary(self) -> list[GroupSummary]:
+        """List all registered groups with active-trip metadata ordered by activity."""
+        async with self.db.read_transaction() as conn:
+            cur = await conn.execute(
+                """
+                SELECT
+                    g.id,
+                    g.telegram_chat_id,
+                    g.title,
+                    g.default_timezone,
+                    g.created_at,
+                    (
+                        SELECT t.id
+                        FROM trips t
+                        WHERE t.group_id = g.id AND t.status = 'active'
+                        LIMIT 1
+                    ) AS active_trip_id,
+                    (
+                        SELECT t.name
+                        FROM trips t
+                        WHERE t.group_id = g.id AND t.status = 'active'
+                        LIMIT 1
+                    ) AS active_trip_name,
+                    (
+                        SELECT t.name
+                        FROM trips t
+                        WHERE t.group_id = g.id
+                        ORDER BY t.start_at DESC, t.id DESC
+                        LIMIT 1
+                    ) AS latest_trip_name,
+                    (
+                        SELECT COUNT(*)
+                        FROM trips t
+                        WHERE t.group_id = g.id
+                    ) AS trips_count,
+                    COALESCE(
+                        (
+                            SELECT MAX(t.start_at)
+                            FROM trips t
+                            WHERE t.group_id = g.id
+                        ),
+                        g.created_at
+                    ) AS last_activity_at
+                FROM groups g
+                ORDER BY
+                    (active_trip_id IS NOT NULL) DESC,
+                    last_activity_at DESC,
+                    g.id DESC
+                """
+            )
+            rows = await cur.fetchall()
+            return [
+                GroupSummary(
+                    group=_row_to_group(r),
+                    active_trip_id=(
+                        int(r["active_trip_id"]) if r["active_trip_id"] is not None else None
+                    ),
+                    active_trip_name=(
+                        str(r["active_trip_name"]) if r["active_trip_name"] is not None else None
+                    ),
+                    latest_trip_name=(
+                        str(r["latest_trip_name"]) if r["latest_trip_name"] is not None else None
+                    ),
+                    trips_count=int(r["trips_count"]),
+                    last_activity_at=int(r["last_activity_at"]),
+                )
+                for r in rows
+            ]
 
     async def migrate_group_chat_id(
         self,
@@ -1262,8 +1341,8 @@ class TripRepository:
         cleaned_desc = description.strip()
         if not cleaned_desc:
             raise DomainValidationError("Описание траты не может быть пустым")
-        if amount_kopecks <= 0:
-            raise DomainValidationError("Сумма траты должна быть больше нуля")
+        if amount_kopecks == 0:
+            raise DomainValidationError("Сумма траты не может быть равна нулю")
 
         now = int(time.time())
         ts = now if spent_at is None else spent_at
@@ -1445,8 +1524,8 @@ class TripRepository:
         cleaned_desc = description.strip()
         if not cleaned_desc:
             raise DomainValidationError("Описание траты не может быть пустым")
-        if amount_kopecks <= 0:
-            raise DomainValidationError("Сумма траты должна быть больше нуля")
+        if amount_kopecks == 0:
+            raise DomainValidationError("Сумма траты не может быть равна нулю")
 
         now = int(time.time())
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from backend.calc import SplitMode
 
@@ -18,6 +18,22 @@ class GroupDTO(BaseModel):
     id: int
     title: str
     default_timezone: str
+
+
+class AccessibleGroupDTO(BaseModel):
+    id: int
+    title: str
+    default_timezone: str
+    is_admin: bool
+    active_trip_id: int | None
+    active_trip_name: str | None
+    trips_count: int
+
+
+class MyGroupsResponse(BaseModel):
+    user_id: int
+    display_name: str
+    groups: list[AccessibleGroupDTO]
 
 
 class ViewerDTO(BaseModel):
@@ -146,12 +162,14 @@ class UpdateMemberRequest(BaseModel):
 class ExpenseShareInputDTO(BaseModel):
     member_id: int
     weight_x100: int | None = Field(default=None, ge=0, le=MAX_WEIGHT_X100)
-    amount_kopecks: int | None = Field(default=None, ge=0, le=MAX_AMOUNT_KOPECKS)
+    amount_kopecks: int | None = Field(
+        default=None, ge=-MAX_AMOUNT_KOPECKS, le=MAX_AMOUNT_KOPECKS
+    )
 
 
 class CreateExpenseRequest(BaseModel):
     payer_member_id: int
-    amount_kopecks: int = Field(gt=0, le=MAX_AMOUNT_KOPECKS)
+    amount_kopecks: int = Field(ge=-MAX_AMOUNT_KOPECKS, le=MAX_AMOUNT_KOPECKS)
     description: str = Field(min_length=1, max_length=300)
     spent_at: int | None = Field(default=None, ge=MIN_UNIX_TS, le=MAX_UNIX_TS)
     split_mode: SplitMode = SplitMode.BY_FAMILY_AUTO
@@ -159,13 +177,27 @@ class CreateExpenseRequest(BaseModel):
     idempotency_key: str = Field(min_length=8, max_length=128)
     needs_review: bool = False
 
+    @field_validator("amount_kopecks")
+    @classmethod
+    def _validate_non_zero_amount(cls, value: int) -> int:
+        if value == 0:
+            raise ValueError("Сумма не может быть равна нулю")
+        return value
+
 
 class UpdateExpenseRequest(BaseModel):
     expected_version: int = Field(ge=1)
     payer_member_id: int
-    amount_kopecks: int = Field(gt=0, le=MAX_AMOUNT_KOPECKS)
+    amount_kopecks: int = Field(ge=-MAX_AMOUNT_KOPECKS, le=MAX_AMOUNT_KOPECKS)
     description: str = Field(min_length=1, max_length=300)
     spent_at: int = Field(ge=MIN_UNIX_TS, le=MAX_UNIX_TS)
     split_mode: SplitMode
     shares: list[ExpenseShareInputDTO] = Field(default_factory=list)
     needs_review: bool | None = None
+
+    @field_validator("amount_kopecks")
+    @classmethod
+    def _validate_non_zero_amount(cls, value: int) -> int:
+        if value == 0:
+            raise ValueError("Сумма не может быть равна нулю")
+        return value

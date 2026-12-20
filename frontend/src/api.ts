@@ -5,6 +5,7 @@ import type {
   CreateExpenseRequest,
   CreateTripRequest,
   JoinTripRequest,
+  MyGroupsResponse,
   TripDetailResponse,
   UpdateExpenseRequest,
   UpdateMemberRequest,
@@ -282,6 +283,10 @@ function requestBlob(
       return blob;
     },
   );
+}
+
+export function getMyGroups(signal?: AbortSignal): Promise<MyGroupsResponse> {
+  return requestJson<MyGroupsResponse>(`${API_PREFIX}/me/groups`, { signal });
 }
 
 export function getBootstrap(

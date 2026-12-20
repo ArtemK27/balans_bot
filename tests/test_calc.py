@@ -375,3 +375,145 @@ class TestFormattingAndTimezones:
         assert format_timestamp(ts, "UTC") == "15.07.2026 12:00"
         assert format_timestamp(ts, "Europe/Moscow") == "15.07.2026 15:00"
         assert format_timestamp(ts, "Asia/Vladivostok") == "15.07.2026 22:00"
+
+
+class TestRefundsAndNegativeExpenses:
+    def test_allocate_by_weights_negative_is_exact_mirror_of_positive(self) -> None:
+        weights = {1: 200, 2: 250, 3: 150, 4: 0}
+        for amount in (1, 2, 7, 100, 333, 2000_00, 566450):
+            pos = allocate_by_weights(expense_id=7, amount_kopecks=amount, weights=weights)
+            neg = allocate_by_weights(expense_id=7, amount_kopecks=-amount, weights=weights)
+            assert neg == {mid: (-v if v else 0) for mid, v in pos.items()}
+            assert sum(neg.values()) == -amount
+            assert neg[4] == 0
+
+    def test_zero_amount_rejected(self) -> None:
+        with pytest.raises(CalculationError):
+            allocate_by_weights(expense_id=1, amount_kopecks=0, weights={1: 100})
+
+        with pytest.raises(CalculationError):
+            calculate_trip(
+                members=[MemberInfo(1, 101, "A")],
+                periods=[MemberPeriod(1, 100, 0, None)],
+                expenses=[ExpenseInput(1, 1, 0, 10, SplitMode.BY_FAMILY_AUTO)],
+            )
+
+    def test_exact_amounts_sign_mismatch_rejected(self) -> None:
+        members = [MemberInfo(1, 101, "A"), MemberInfo(2, 102, "B")]
+        periods = [MemberPeriod(1, 100, 0, None), MemberPeriod(2, 100, 0, None)]
+
+        with pytest.raises(CalculationError):
+            calculate_trip(
+                members=members,
+                periods=periods,
+                expenses=[
+                    ExpenseInput(
+                        1,
+                        1,
+                        -1000_00,
+                        10,
+                        SplitMode.EXACT_AMOUNTS,
+                        shares=(
+                            ExpenseShareInput(1, amount_kopecks=500_00),
+                            ExpenseShareInput(2, amount_kopecks=-1500_00),
+                        ),
+                    )
+                ],
+            )
+
+        with pytest.raises(CalculationError):
+            calculate_trip(
+                members=members,
+                periods=periods,
+                expenses=[
+                    ExpenseInput(
+                        2,
+                        1,
+                        1000_00,
+                        10,
+                        SplitMode.EXACT_AMOUNTS,
+                        shares=(
+                            ExpenseShareInput(1, amount_kopecks=1500_00),
+                            ExpenseShareInput(2, amount_kopecks=-500_00),
+                        ),
+                    )
+                ],
+            )
+
+    def test_refunds_across_all_four_modes_and_trip5_deposit_case(self) -> None:
+        members = [
+            MemberInfo(1, 525647970, "Aleksey"),
+            MemberInfo(2, 704487378, "Максим"),
+            MemberInfo(3, 821961178, "Dmitry"),
+        ]
+        periods = [
+            MemberPeriod(1, 200, 1000, None),  # 2
+            MemberPeriod(2, 400, 1000, None),  # 4
+            MemberPeriod(3, 400, 1000, None),  # 4
+        ]
+        expenses = [
+            # Apartment paid by Максим: 53 600 RUB
+            ExpenseInput(1, 2, 53600_00, 1100, SplitMode.BY_FAMILY_AUTO, description="квартира"),
+            # Deposit refund to Максим: -2 000 RUB (auto 2/4/4 -> -400 / -800 / -800)
+            ExpenseInput(2, 2, -2000_00, 1200, SplitMode.BY_FAMILY_AUTO, description="депозит квартира"),
+            # Selected equal refund: -600 RUB between m1 and m2 -> -300 / -300
+            ExpenseInput(
+                3,
+                1,
+                -600_00,
+                1300,
+                SplitMode.SELECTED,
+                shares=(
+                    ExpenseShareInput(1, weight_x100=100),
+                    ExpenseShareInput(2, weight_x100=100),
+                ),
+            ),
+            # Custom weights refund: -300 RUB (weights 1/2 -> -100 / -200)
+            ExpenseInput(
+                4,
+                3,
+                -300_00,
+                1400,
+                SplitMode.CUSTOM_WEIGHTS,
+                shares=(
+                    ExpenseShareInput(1, weight_x100=100),
+                    ExpenseShareInput(3, weight_x100=200),
+                ),
+            ),
+            # Exact amounts refund: -700 RUB (-500 m2, -200 m3)
+            ExpenseInput(
+                5,
+                2,
+                -700_00,
+                1500,
+                SplitMode.EXACT_AMOUNTS,
+                shares=(
+                    ExpenseShareInput(2, amount_kopecks=-500_00),
+                    ExpenseShareInput(3, amount_kopecks=-200_00),
+                ),
+            ),
+        ]
+
+        calc = calculate_trip(members=members, periods=periods, expenses=expenses)
+        assert calc.total_kopecks == 50000_00
+
+        # Verify exact balances:
+        # m1: paid -600, share = 10720 - 400 - 300 - 100 = 9920 -> bal -10520
+        assert calc.balances[1].paid_kopecks == -600_00
+        assert calc.balances[1].share_kopecks == 9920_00
+        assert calc.balances[1].balance_kopecks == -10520_00
+
+        # m2: paid 53600 - 2000 - 700 = 50900, share = 21440 - 800 - 300 - 500 = 19840 -> bal +31060
+        assert calc.balances[2].paid_kopecks == 50900_00
+        assert calc.balances[2].share_kopecks == 19840_00
+        assert calc.balances[2].balance_kopecks == 31060_00
+
+        # m3: paid -300, share = 21440 - 800 - 200 - 200 = 20240 -> bal -20540
+        assert calc.balances[3].paid_kopecks == -300_00
+        assert calc.balances[3].share_kopecks == 20240_00
+        assert calc.balances[3].balance_kopecks == -20540_00
+
+        raw = {mid: b.balance_kopecks for mid, b in calc.balances.items()}
+        assert sum(raw.values()) == 0
+        settled = _apply_transfers(raw, calc.transfers)
+        assert all(v == 0 for v in settled.values())

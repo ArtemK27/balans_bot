@@ -15,7 +15,8 @@ import pytest
 from aiogram import Bot
 from aiogram.client.session.base import BaseSession
 from aiogram.enums import ChatMemberStatus, ChatType
-from aiogram.methods import GetChatMember, SendMessage, TelegramMethod
+from aiogram.exceptions import TelegramBadRequest
+from aiogram.methods import GetChat, GetChatMember, SendMessage, TelegramMethod
 from aiogram.types import (
     Chat,
     ChatMemberLeft,
@@ -295,6 +296,61 @@ async def test_full_rest_api_rbac_idempotency_optimistic_lock_and_notifications(
             )
             assert r_del_forbid.status_code == 403
 
+            # 8b. Refund (negative amount) create & update via REST API + zero rejected with 422.
+            r_zero = await client.post(
+                f"/api/groups/{group.id}/trips/{trip_id}/expenses",
+                headers=member_hdr,
+                json={
+                    "payer_member_id": m_member_id,
+                    "amount_kopecks": 0,
+                    "description": "Ноль",
+                    "split_mode": "by_family_auto",
+                    "shares": [],
+                    "idempotency_key": "idem-key-zero",
+                },
+            )
+            assert r_zero.status_code == 422
+
+            r_refund = await client.post(
+                f"/api/groups/{group.id}/trips/{trip_id}/expenses",
+                headers=member_hdr,
+                json={
+                    "payer_member_id": m_member_id,
+                    "amount_kopecks": -2000_00,
+                    "description": "Возврат залога",
+                    "split_mode": "by_family_auto",
+                    "shares": [],
+                    "idempotency_key": "idem-key-refund-1",
+                },
+            )
+            assert r_refund.status_code == 201
+            refund_exp = next(
+                e for e in r_refund.json()["expenses"] if e["description"] == "Возврат залога"
+            )
+            assert refund_exp["amount_kopecks"] == -2000_00
+
+            r_refund_upd = await client.patch(
+                f"/api/groups/{group.id}/trips/{trip_id}/expenses/{refund_exp['id']}",
+                headers=member_hdr,
+                json={
+                    "expected_version": 1,
+                    "payer_member_id": m_member_id,
+                    "amount_kopecks": -1500_00,
+                    "description": "Возврат залога (уточн.)",
+                    "spent_at": refund_exp["spent_at"],
+                    "split_mode": "exact_amounts",
+                    "shares": [
+                        {"member_id": m_admin_id, "amount_kopecks": -500_00},
+                        {"member_id": m_member_id, "amount_kopecks": -1000_00},
+                    ],
+                },
+            )
+            assert r_refund_upd.status_code == 200
+            upd_refund = next(
+                e for e in r_refund_upd.json()["expenses"] if e["id"] == refund_exp["id"]
+            )
+            assert upd_refund["amount_kopecks"] == -1500_00
+
             # 9. Admin renames member & checks HTML report endpoint.
             r_rename = await client.patch(
                 f"/api/groups/{group.id}/trips/{trip_id}/members/{m_member_id}",
@@ -349,4 +405,139 @@ async def test_spa_static_serving_and_cache_control(tmp_path: Path) -> None:
 
             r_missing_api = await client.get("/api/nonexistent")
             assert r_missing_api.status_code == 404
+
+
+class _MultiGroupFakeSession(BaseSession):
+    def __init__(
+        self,
+        *,
+        roles: dict[tuple[int, int], str],
+        failing_chats: set[int] | None = None,
+        chat_titles: dict[int, str] | None = None,
+    ) -> None:
+        super().__init__()
+        self.roles = roles
+        self.failing_chats = failing_chats or set()
+        self.chat_titles = chat_titles or {}
+        self.sent_messages: list[SendMessage] = []
+
+    async def close(self) -> None:
+        return None
+
+    async def stream_content(
+        self, url: str, headers=None, timeout: int = 30, chunk_size: int = 65536, raise_for_status: bool = True
+    ):
+        if False:
+            yield b""
+
+    async def make_request(self, bot: Bot, method: TelegramMethod, timeout: int | None = None):
+        if isinstance(method, GetChatMember):
+            cid = int(method.chat_id)
+            if cid in self.failing_chats:
+                raise TelegramBadRequest(method=method, message="chat not found")
+            u = User(id=method.user_id, is_bot=False, first_name=f"U{method.user_id}")
+            role = self.roles.get((cid, method.user_id), "left")
+            if role == "admin":
+                return ChatMemberOwner(status=ChatMemberStatus.CREATOR, user=u, is_anonymous=False)
+            if role == "member":
+                return ChatMemberMember(status=ChatMemberStatus.MEMBER, user=u)
+            return ChatMemberLeft(status=ChatMemberStatus.LEFT, user=u)
+
+        if isinstance(method, GetChat):
+            cid = int(method.chat_id)
+            return Chat(
+                id=cid,
+                type=ChatType.SUPERGROUP,
+                title=self.chat_titles.get(cid, ""),
+            )
+
+        if isinstance(method, SendMessage):
+            self.sent_messages.append(method)
+            return Message(
+                message_id=200 + len(self.sent_messages),
+                date=datetime.now(UTC),
+                chat=Chat(id=int(method.chat_id), type=ChatType.SUPERGROUP, title="G"),
+                text=method.text,
+            )
+
+        return True
+
+
+async def test_my_groups_endpoint_filters_membership_handles_errors_and_reopens_independently(
+    tmp_path: Path,
+) -> None:
+    settings = _make_settings(tmp_path)
+    app = create_app(settings=settings, start_bot=False, start_backup_scheduler=False)
+
+    async with app.router.lifespan_context(app):
+        session = _MultiGroupFakeSession(
+            roles={
+                (-1001, 10): "admin",
+                (-1002, 10): "member",
+                (-1002, 20): "admin",
+                (-1003, 10): "left",
+            },
+            failing_chats={-1004},
+            chat_titles={-1002: "Холдоми (из Telegram)"},
+        )
+        bot = Bot(token=TEST_BOT_TOKEN, session=session)
+        app.state.runtime.bot = bot
+
+        repo = app.state.runtime.repo
+        g1 = await repo.ensure_group(-1001, "Основная группа")
+        g2 = await repo.ensure_group(-1002, "")  # simulates migrated v1 group with empty title
+        await repo.ensure_group(-1003, "Чужая группа")
+        await repo.ensure_group(-1004, "Удалённый чат")
+
+        # Group 1 has an active trip; Group 2 has only a closed archived trip.
+        await repo.create_trip(
+            group_id=g1.id, name="Арсеньев 2026", created_by_user_id=10, start_at=2000
+        )
+        t2 = await repo.create_trip(
+            group_id=g2.id, name="Холдоми 2025", created_by_user_id=20, start_at=1000
+        )
+        await repo.close_trip(t2.id, end_at=1500)
+
+        u10_hdr = {"X-Telegram-Init-Data": _build_init_data(user_id=10, first_name="Артём")}
+        u20_hdr = {"X-Telegram-Init-Data": _build_init_data(user_id=20, first_name="Дмитрий")}
+
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            # Missing / invalid initData -> 401
+            assert (await client.get("/api/me/groups")).status_code == 401
+            assert (
+                await client.get("/api/me/groups", headers={"X-Telegram-Init-Data": "bad"})
+            ).status_code == 401
+
+            # User 10 sees only g1 (active, admin) and g2 (archived, member, backfilled title);
+            # g3 (not member) and g4 (failing getChatMember) are excluded cleanly.
+            r_me = await client.get("/api/me/groups", headers=u10_hdr)
+            assert r_me.status_code == 200
+            body = r_me.json()
+            assert body["user_id"] == 10
+            groups = body["groups"]
+            assert [g["id"] for g in groups] == [g1.id, g2.id]
+            assert groups[0]["title"] == "Основная группа"
+            assert groups[0]["is_admin"] is True
+            assert groups[0]["active_trip_name"] == "Арсеньев 2026"
+            assert groups[0]["trips_count"] == 1
+
+            assert groups[1]["title"] == "Холдоми (из Telegram)"
+            assert groups[1]["is_admin"] is False
+            assert groups[1]["active_trip_id"] is None
+            assert groups[1]["trips_count"] == 1
+
+            # Title was persisted into SQLite for future requests.
+            g2_refreshed = await repo.get_group_by_id(g2.id)
+            assert g2_refreshed is not None and g2_refreshed.title == "Холдоми (из Telegram)"
+
+            # Admin of Group 2 can reopen Group 2's archived trip while Group 1 stays active!
+            r_reopen = await client.post(
+                f"/api/groups/{g2.id}/trips/{t2.id}/reopen",
+                headers=u20_hdr,
+            )
+            assert r_reopen.status_code == 200
+            assert r_reopen.json()["trip"]["status"] == "active"
+            assert (await repo.get_active_trip(g1.id)) is not None
+            assert (await repo.get_active_trip(g2.id)) is not None
 

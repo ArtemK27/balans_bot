@@ -248,6 +248,25 @@ async def test_bot_end_to_end_trip_flow_and_reaction_resilience(
     assert calc.total_kopecks == 1550_00
     assert any(isinstance(c, SetMessageReaction) for c in session.calls)
 
+    # 4b. Negative refund via /a -2000 commits negative amount and lowers total.
+    await dp.feed_update(
+        bot,
+        Update(
+            update_id=501,
+            message=_make_group_message(
+                message_id=550,
+                user_id=100,
+                first_name="Алексей",
+                text="/a -500 депозит квартира",
+            ),
+        ),
+    )
+    snap_after_ref, calc_after_ref = await repo.calculate_trip_by_id(trip.id)
+    assert len(snap_after_ref.expenses) == 2
+    assert snap_after_ref.expenses[1].amount_kopecks == -500_00
+    assert snap_after_ref.expenses[1].description == "депозит квартира"
+    assert calc_after_ref.total_kopecks == 1050_00
+
     # 5. Editing /а message triggers Direct Link hint pointing to that expense.
     await dp.feed_update(
         bot,
@@ -452,8 +471,57 @@ async def test_setup_bot_commands_registers_scoped_hints_and_handles_errors() ->
     assert "start" in calls_by_scope["all_chat_administrators"]
     assert "end" in calls_by_scope["all_chat_administrators"]
     assert "help" in calls_by_scope["all_private_chats"]
+    assert "app" in calls_by_scope["all_private_chats"]
 
     # Must not raise when Telegram API is temporarily unreachable
     failing_bot = _CmdBot(fail=True)
     await setup_bot_commands(failing_bot)  # type: ignore[arg-type]
     assert failing_bot.set_my_commands.await_count == 3
+
+
+async def test_private_app_command_returns_group_picker_direct_link(
+    repo: TripRepository,
+    tmp_path: Path,
+) -> None:
+    session = _FakeSession(admin_ids=set())
+    bot = Bot(token="123456:ABC-DEF1234ghIkl-zyx57W2v1u123ew11", session=session)
+    dp = Dispatcher(storage=MemoryStorage())
+    ctx = BotContext(
+        repo=repo,
+        settings=Settings(
+            bot_token="123456:ABC-DEF1234ghIkl-zyx57W2v1u123ew11",
+            db_path=tmp_path / "bot_dm.db",
+            migrations_dir=MIGRATIONS_DIR,
+            backup_dir=tmp_path / "backups",
+            backup_chat_id=None,
+            backup_retention_days=14,
+            backup_hour_utc=3,
+            backup_minute_utc=0,
+            mini_app_short_name="app",
+            mini_app_base_url="https://test.ak1976.duckdns.org",
+            default_timezone="Asia/Vladivostok",
+            log_level="INFO",
+            host="127.0.0.1",
+            port=8000,
+        ),
+        permissions=ChatPermissionChecker(),
+        bot_username="balans_test_bot",
+    )
+    dp.include_router(build_router(ctx))
+
+    dm_msg = Message(
+        message_id=1,
+        date=datetime.now(UTC),
+        chat=Chat(id=565484365, type=ChatType.PRIVATE),
+        from_user=User(id=565484365, is_bot=False, first_name="Артём"),
+        text="/app",
+    )
+    await dp.feed_update(bot, Update(update_id=1, message=dm_msg))
+
+    sent = [c for c in session.calls if isinstance(c, SendMessage)]
+    assert len(sent) == 1
+    assert sent[0].reply_markup is not None
+    assert (
+        sent[0].reply_markup.inline_keyboard[0][0].url
+        == "https://t.me/balans_test_bot/app"
+    )

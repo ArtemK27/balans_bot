@@ -75,3 +75,59 @@ async def test_report_is_autonomous_escaped_and_handles_edge_cases(
     assert "чек" in html_out
     assert "Asia/Vladivostok" in html_out
     assert "6 000,50 ₽" in html_out
+
+
+async def test_report_renders_refund_badge_and_negative_shares(
+    repo: TripRepository,
+) -> None:
+    g = await repo.ensure_group(-102, "Возвраты")
+    trip = await repo.create_trip(
+        group_id=g.id,
+        name="Арсеньев",
+        created_by_user_id=1,
+        timezone="Asia/Vladivostok",
+        start_at=1784116800,
+    )
+    m1, _ = await repo.join_trip(
+        trip_id=trip.id, user_id=1, display_name="Алексей", persons_x100=200, start_at=1784116800
+    )
+    m2, _ = await repo.join_trip(
+        trip_id=trip.id, user_id=2, display_name="Максим", persons_x100=300, start_at=1784116800
+    )
+    await repo.create_expense(
+        trip_id=trip.id,
+        payer_member_id=m2.id,
+        created_by_user_id=2,
+        amount_kopecks=5000_00,
+        description="Квартира",
+        spent_at=1784116900,
+    )
+    await repo.create_expense(
+        trip_id=trip.id,
+        payer_member_id=m2.id,
+        created_by_user_id=2,
+        amount_kopecks=-1000_00,
+        description="Депозит квартира",
+        spent_at=1784117000,
+    )
+    await repo.create_expense(
+        trip_id=trip.id,
+        payer_member_id=m1.id,
+        created_by_user_id=1,
+        amount_kopecks=-500_00,
+        description="Возврат билета",
+        spent_at=1784117100,
+        split_mode=SplitMode.EXACT_AMOUNTS,
+        shares=(ExpenseShareInput(m1.id, amount_kopecks=-500_00),),
+    )
+
+    snapshot, calc = await repo.calculate_trip_by_id(trip.id)
+    html_out = render_balans_html(snapshot, calc)
+
+    assert "возврат" in html_out
+    assert "-1 000" in html_out
+    assert "-400" in html_out
+    assert "-600" in html_out
+    assert "-500" in html_out
+    assert "точно" in html_out
+    assert "3 500 ₽" in html_out

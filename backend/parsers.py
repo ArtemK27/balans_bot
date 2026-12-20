@@ -40,15 +40,25 @@ def _parse_single_decimal_x100(token: str, *, allow_currency: bool) -> int:
 
 
 def parse_amount_kopecks(raw: str) -> int:
-    """Parse an amount or simple addition expression into integer kopecks (> 0).
+    """Parse an amount, refund (leading '-'), or simple addition expression into integer kopecks (!= 0).
 
     Supported formats:
       - '5664', '5664,50', '5664.50', '5664,5', '5664р', '5664руб.', '5664₽'
       - '1200+350', '1200+350,50+49.50', '1200+350р'
+      - '-2000', '-2000,50', '-2000р', '−1500₽' (refunds)
     """
     text = raw.strip()
     if not text:
         raise ParseError("Сумма не указана")
+
+    negative = False
+    if text[0] in ("-", "\u2212"):
+        negative = True
+        text = text[1:].strip()
+        if not text:
+            raise ParseError(f"Некорректная сумма: {raw!r}")
+        if "+" in text:
+            raise ParseError(f"Для возврата укажите одно число без сложения: {raw!r}")
 
     # Allow currency suffix at the end of the whole expression as well as per term.
     text = _CURRENCY_SUFFIX_RE.sub("", text).strip()
@@ -67,11 +77,11 @@ def parse_amount_kopecks(raw: str) -> int:
         total_kopecks += term
 
     if total_kopecks <= 0:
-        raise ParseError("Сумма должна быть больше нуля")
+        raise ParseError("Сумма не может быть равна нулю")
     if total_kopecks > MAX_AMOUNT_KOPECKS:
         raise ParseError("Сумма превышает допустимый предел")
 
-    return total_kopecks
+    return -total_kopecks if negative else total_kopecks
 
 
 def parse_persons_x100(raw: str) -> int:

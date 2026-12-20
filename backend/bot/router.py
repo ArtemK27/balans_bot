@@ -302,6 +302,7 @@ GROUP_ADMIN_COMMANDS: tuple[BotCommand, ...] = (
 )
 
 PRIVATE_COMMANDS: tuple[BotCommand, ...] = (
+    BotCommand(command="app", description="открыть Mini App (выбор группы)"),
     BotCommand(command="help", description="справка по командам"),
     BotCommand(command="backup", description="создать бэкап БД (владельцу)"),
 )
@@ -357,6 +358,7 @@ def build_router(ctx: BotContext) -> Router:
             "<code>/a &lt;сумма&gt; &lt;описание&gt;</code> <i>(работает и русская <code>/а</code>)</i>\n"
             "• <code>/a 3400 газ</code> — обычная трата\n"
             "• <code>/a 1200+350 шашлык</code> — сумма, <code>5664,50</code> или <code>5664р</code>\n"
+            "• <code>/a -2000 возврат залога</code> — возврат (уменьшает общую сумму)\n"
             "• <code>/a 2500 алкоголь ?</code> — пометка «Уточнить» 👀\n"
             "• Подпись к фото чека с <code>/a ...</code> сохранит фото\n\n"
             "<b>📊 Отчёты и Mini App:</b>\n"
@@ -906,7 +908,19 @@ def build_router(ctx: BotContext) -> Router:
     @router.message(Command("app"))
     async def cmd_app(message: Message) -> None:
         if not _is_group(message):
-            await message.answer("Откройте /app внутри нужной Telegram-группы.")
+            kb = mini_app_keyboard(
+                bot_username=ctx.bot_username,
+                short_name=ctx.settings.mini_app_short_name,
+                group_id=None,
+            )
+            if kb is None:
+                await message.answer("Mini App пока не настроен (проверьте MINI_APP_SHORT_NAME).")
+                return
+            await message.answer(
+                "📱 <b>Mini App</b> — выберите нужную группу внутри приложения:",
+                parse_mode=ParseMode.HTML,
+                reply_markup=kb,
+            )
             return
 
         group = await ctx.repo.ensure_group(message.chat.id, message.chat.title or "")

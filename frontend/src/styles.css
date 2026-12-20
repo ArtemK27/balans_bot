@@ -3152,3 +3152,121 @@ button .spinner {
     outline: 2px solid Highlight;
   }
 }
+
+
+/* Переключатель групп и экран выбора группы (открытие из лички / мультигруппа). */
+
+.group-bar {
+  width: 100%;
+  max-width: var(--content-width);
+  margin-inline: auto;
+  padding-top: calc(var(--safe-top) + 8px);
+  padding-right: calc(var(--page-padding) + var(--safe-right));
+  padding-bottom: 0;
+  padding-left: calc(var(--page-padding) + var(--safe-left));
+}
+
+.group-bar + .screen,
+.group-bar + .page {
+  padding-top: 8px;
+}
+
+.group-switcher-btn {
+  width: 100%;
+  min-height: 38px;
+  padding: 7px 12px;
+  justify-content: space-between;
+  gap: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--text);
+  background: var(--section-bg);
+  font-size: 13.5px;
+  font-weight: 600;
+  box-shadow: var(--shadow-card);
+}
+
+.group-switcher-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.group-switcher-icon {
+  color: var(--accent);
+}
+
+.group-switcher-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.group-switcher-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  color: var(--hint);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.group-option-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.group-option {
+  width: 100%;
+  min-height: 54px;
+  padding: 10px 12px;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--text);
+  background: var(--section-bg);
+  text-align: left;
+}
+
+.group-option.is-current {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.group-option-main {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.group-option-title {
+  font-size: 15px;
+  font-weight: 650;
+  line-height: 1.25;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.group-option-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  color: var(--hint);
+  font-size: 12.5px;
+  font-weight: 450;
+}
+
+.group-option-check {
+  color: var(--accent);
+  flex-shrink: 0;
+}

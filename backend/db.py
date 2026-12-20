@@ -224,14 +224,33 @@ class Database:
 
             sql_text = path.read_text(encoding="utf-8")
             statements = _split_sql_statements(sql_text)
+            needs_fk_off = any(
+                line.strip().lower() == "-- pragma: foreign_keys_off"
+                for line in sql_text.splitlines()[:5]
+            )
 
-            async with self.write_transaction() as conn:
-                for stmt in statements:
-                    await conn.execute(stmt)
-                await conn.execute(
-                    "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
-                    (version, int(time.time())),
-                )
+            if needs_fk_off:
+                assert self._write_conn is not None
+                await self._write_conn.execute("PRAGMA foreign_keys=OFF;")
+
+            try:
+                async with self.write_transaction() as conn:
+                    for stmt in statements:
+                        await conn.execute(stmt)
+                    if needs_fk_off:
+                        fk_cur = await conn.execute("PRAGMA foreign_key_check;")
+                        fk_errors = await fk_cur.fetchall()
+                        if fk_errors:
+                            raise RuntimeError(
+                                f"Foreign key check failed after migration {version}: {fk_errors}"
+                            )
+                    await conn.execute(
+                        "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
+                        (version, int(time.time())),
+                    )
+            finally:
+                if needs_fk_off and self._write_conn is not None:
+                    await self._write_conn.execute("PRAGMA foreign_keys=ON;")
             newly_applied.append(version)
 
         return newly_applied

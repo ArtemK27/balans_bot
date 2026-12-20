@@ -10,6 +10,22 @@ export interface GroupDTO {
   default_timezone: string;
 }
 
+export interface AccessibleGroupDTO {
+  id: number;
+  title: string;
+  default_timezone: string;
+  is_admin: boolean;
+  active_trip_id: number | null;
+  active_trip_name: string | null;
+  trips_count: number;
+}
+
+export interface MyGroupsResponse {
+  user_id: number;
+  display_name: string;
+  groups: AccessibleGroupDTO[];
+}
+
 export interface ViewerDTO {
   user_id: number;
   display_name: string;

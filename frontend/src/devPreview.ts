@@ -5,6 +5,7 @@ import type {
   ExpenseDTO,
   JoinTripRequest,
   MemberDTO,
+  MyGroupsResponse,
   PeriodDTO,
   SplitMode,
   TransferDTO,
@@ -145,7 +146,7 @@ function computeTripDetail(
       }
     } else if (exp.split_mode === "exact_amounts") {
       for (const s of exp.shares) {
-        if (s.amount_kopecks != null && s.amount_kopecks > 0) {
+        if (s.amount_kopecks != null && s.amount_kopecks !== 0) {
           allocations[s.member_id] = s.amount_kopecks;
         }
       }
@@ -553,6 +554,47 @@ export function maybeEnableDevPreview(): boolean {
     const method = (init?.method ?? "GET").toUpperCase();
     const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
 
+    if (url.pathname === "/api/me/groups" && method === "GET") {
+      const activeTrip = activeTripId !== null ? trips.get(activeTripId) : undefined;
+      const payload: MyGroupsResponse = {
+        user_id: viewerUserId,
+        display_name: "Артём",
+        groups: [
+          {
+            id: 1,
+            title: "Тестовая группа",
+            default_timezone: TZ,
+            is_admin: isAdmin,
+            active_trip_id: activeTripId,
+            active_trip_name: activeTrip?.summary.name ?? null,
+            trips_count: trips.size,
+          },
+          {
+            id: 2,
+            title: "Холдоми 2025",
+            default_timezone: TZ,
+            is_admin: false,
+            active_trip_id: null,
+            active_trip_name: null,
+            trips_count: 1,
+          },
+        ],
+      };
+      return jsonResponse(payload);
+    }
+
+    if (url.pathname === "/api/groups/2/bootstrap" && method === "GET") {
+      const archived = trips.get(2);
+      const payload: BootstrapResponse = {
+        group: { id: 2, title: "Холдоми 2025", default_timezone: TZ },
+        viewer: { user_id: viewerUserId, display_name: "Артём", is_admin: false },
+        active_trip_id: null,
+        initial_expense_id: null,
+        trips: archived ? [archived.summary] : [],
+      };
+      return jsonResponse(payload);
+    }
+
     if (url.pathname === "/api/groups/1/bootstrap" && method === "GET") {
       const payload: BootstrapResponse = {
         group: { id: 1, title: "Тестовая группа", default_timezone: TZ },
@@ -594,7 +636,7 @@ export function maybeEnableDevPreview(): boolean {
       return jsonResponse(computeTripDetail(created, viewerUserId, isAdmin));
     }
 
-    const tripMatch = /^\/api\/groups\/1\/trips\/(\d+)(.*)$/.exec(url.pathname);
+    const tripMatch = /^\/api\/groups\/(?:1|2)\/trips\/(\d+)(.*)$/.exec(url.pathname);
     if (!tripMatch) {
       return jsonResponse({ detail: "Маршрут не найден." }, 404);
     }

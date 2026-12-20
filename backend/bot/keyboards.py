@@ -8,15 +8,18 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 def build_direct_link(
     bot_username: str,
     short_name: str,
-    group_id: int,
+    group_id: int | None = None,
     *,
     expense_id: int | None = None,
 ) -> str | None:
-    """Build a Telegram Mini App Direct Link URL (?startapp=g_<group_id>[_e_<expense_id>])."""
+    """Build a Telegram Mini App Direct Link URL (optionally with ?startapp=g_<group_id>[_e_<expense_id>])."""
     clean_bot = bot_username.strip().lstrip("@")
     clean_app = short_name.strip().strip("/")
     if not clean_bot or not clean_app:
         return None
+
+    if group_id is None:
+        return f"https://t.me/{clean_bot}/{clean_app}"
 
     param = f"g_{group_id}"
     if expense_id is not None:
@@ -28,7 +31,7 @@ def mini_app_keyboard(
     *,
     bot_username: str,
     short_name: str,
-    group_id: int,
+    group_id: int | None = None,
     expense_id: int | None = None,
     text: str = "Открыть Mini App",
 ) -> InlineKeyboardMarkup | None:

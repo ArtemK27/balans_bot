@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from "preact/hooks";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 
 import {
   ApiError,
   createTrip,
   deleteExpense,
   getBootstrap,
+  getMyGroups,
   getTripDetail,
   joinTrip,
   reopenTrip,
@@ -20,6 +21,7 @@ import {
 } from "./telegram";
 
 import type {
+  AccessibleGroupDTO,
   BootstrapResponse,
   ExpenseDTO,
   TripDetailResponse,
@@ -69,6 +71,169 @@ interface ExpenseFormState {
 interface GroupAppProps {
   groupId: number;
   expenseId: number | null;
+  accessibleGroups: AccessibleGroupDTO[] | null;
+  onSelectGroup: (groupId: number) => void;
+  onSyncGroupSummary: (
+    groupId: number,
+    activeTripId: number | null,
+    activeTripName: string | null,
+    tripsCount: number,
+  ) => void;
+}
+
+interface GroupSwitcherModalProps {
+  groups: AccessibleGroupDTO[];
+  currentGroupId: number;
+  onSelect: (groupId: number) => void;
+  onClose: () => void;
+}
+
+function formatTripsCount(count: number): string {
+  const mod100 = count % 100;
+  const mod10 = count % 10;
+  if (mod100 >= 11 && mod100 <= 14) {
+    return `${count} поездок`;
+  }
+  if (mod10 === 1) {
+    return `${count} поездка`;
+  }
+  if (mod10 >= 2 && mod10 <= 4) {
+    return `${count} поездки`;
+  }
+  return `${count} поездок`;
+}
+
+function GroupSwitcherModal({
+  groups,
+  currentGroupId,
+  onSelect,
+  onClose,
+}: GroupSwitcherModalProps) {
+  const dialog = useRef<HTMLDialogElement>(null);
+
+  useLayoutEffect(() => {
+    const node = dialog.current;
+    if (!node) {
+      return;
+    }
+
+    const previous = document.activeElement;
+    document.body.classList.add("modal-open");
+
+    if (node.showModal) {
+      node.showModal();
+    } else {
+      node.setAttribute("open", "");
+    }
+
+    return () => {
+      node.close?.();
+      document.body.classList.remove("modal-open");
+
+      if (previous instanceof HTMLElement && previous.isConnected) {
+        previous.focus({ preventScroll: true });
+      }
+    };
+  }, []);
+
+  return (
+    <dialog
+      ref={dialog}
+      class="modal-backdrop"
+      aria-labelledby="group-switcher-heading"
+      aria-modal="true"
+      style={{
+        margin: 0,
+        border: 0,
+        width: "100%",
+        height: "100%",
+        maxWidth: "100%",
+        maxHeight: "100%",
+        color: "var(--text)",
+      }}
+      onCancel={(event) => {
+        event.preventDefault();
+        onClose();
+      }}
+      onClick={(event) => {
+        if (event.target === event.currentTarget) {
+          onClose();
+        }
+      }}
+    >
+      <div class="modal-sheet">
+        <header class="modal-header">
+          <h2 class="modal-title" id="group-switcher-heading">
+            Мои группы
+          </h2>
+
+          <button type="button" class="btn btn-ghost" onClick={onClose}>
+            Закрыть
+          </button>
+        </header>
+
+        <div class="group-option-list">
+          {groups.map((group) => {
+            const current = group.id === currentGroupId;
+            return (
+              <button
+                key={group.id}
+                type="button"
+                class={current ? "group-option is-current" : "group-option"}
+                aria-current={current ? "true" : undefined}
+                onClick={() => {
+                  hapticImpact("light");
+                  onClose();
+                  if (!current) {
+                    onSelect(group.id);
+                  }
+                }}
+              >
+                <span class="group-option-main">
+                  <span class="group-option-title">
+                    {group.title || `Группа #${group.id}`}
+                  </span>
+                  <span class="group-option-meta">
+                    {group.active_trip_name ? (
+                      <span class="badge badge-success badge-xs">
+                        {group.active_trip_name}
+                      </span>
+                    ) : (
+                      <span>
+                        {group.trips_count > 0
+                          ? `В архиве: ${formatTripsCount(group.trips_count)}`
+                          : "Поездок пока нет"}
+                      </span>
+                    )}
+                    {group.is_admin && (
+                      <span class="badge badge-admin badge-xs">Админ</span>
+                    )}
+                  </span>
+                </span>
+
+                {current && (
+                  <svg
+                    class="group-option-check"
+                    width="20"
+                    height="20"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2.4"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M20 6 9 17l-5-5" />
+                  </svg>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    </dialog>
+  );
 }
 
 function errorText(error: unknown): string {
@@ -96,8 +261,96 @@ function errorText(error: unknown): string {
 
 export function App() {
   const [start] = useState(() => parseStartParam(getStartParam()));
+  const [selectedGroupId, setSelectedGroupId] = useState<number | null>(
+    start?.groupId ?? null,
+  );
+  const [selectedExpenseId, setSelectedExpenseId] = useState<number | null>(
+    start?.expenseId ?? null,
+  );
 
-  if (!isInsideTelegram() || !start?.groupId) {
+  const [accessibleGroups, setAccessibleGroups] = useState<
+    AccessibleGroupDTO[] | null
+  >(null);
+  const [groupsLoading, setGroupsLoading] = useState(false);
+  const [groupsError, setGroupsError] = useState("");
+  const [groupsAttempt, setGroupsAttempt] = useState(0);
+
+  const insideTelegram = isInsideTelegram();
+
+  useEffect(() => {
+    if (!insideTelegram) {
+      return;
+    }
+
+    const controller = new AbortController();
+    setGroupsLoading(true);
+    setGroupsError("");
+
+    void getMyGroups(controller.signal)
+      .then((res) => {
+        if (controller.signal.aborted) {
+          return;
+        }
+        setAccessibleGroups(res.groups);
+        setGroupsLoading(false);
+      })
+      .catch((cause: unknown) => {
+        if (controller.signal.aborted) {
+          return;
+        }
+        setGroupsError(errorText(cause));
+        setGroupsLoading(false);
+      });
+
+    return () => {
+      controller.abort();
+    };
+  }, [insideTelegram, groupsAttempt]);
+
+  useEffect(() => {
+    if (
+      selectedGroupId === null &&
+      accessibleGroups !== null &&
+      accessibleGroups.length === 1
+    ) {
+      setSelectedGroupId(accessibleGroups[0].id);
+      setSelectedExpenseId(null);
+    }
+  }, [selectedGroupId, accessibleGroups]);
+
+  const handleSelectGroup = useCallback((nextGroupId: number): void => {
+    setSelectedGroupId(nextGroupId);
+    setSelectedExpenseId(null);
+    window.scrollTo(0, 0);
+  }, []);
+
+  const handleSyncGroupSummary = useCallback(
+    (
+      groupId: number,
+      activeTripId: number | null,
+      activeTripName: string | null,
+      tripsCount: number,
+    ): void => {
+      setAccessibleGroups((prev) => {
+        if (!prev) {
+          return prev;
+        }
+        return prev.map((g) =>
+          g.id === groupId
+            ? {
+                ...g,
+                active_trip_id: activeTripId,
+                active_trip_name: activeTripName,
+                trips_count: tripsCount,
+              }
+            : g,
+        );
+      });
+    },
+    [],
+  );
+
+  if (!insideTelegram) {
     return (
       <main class="app-shell no-nav">
         <div class="screen fullscreen-state">
@@ -121,12 +374,8 @@ export function App() {
             <h1 class="page-title">Баланс поездки</h1>
 
             <p>
-              Откройте Mini App через кнопку в Telegram-группе
-              (/status или /app).
-            </p>
-
-            <p class="hint">
-              Так приложение определит вашу группу и загрузит её поездки.
+              Откройте Mini App через Telegram (кнопка /status или /app в группе
+              или в личке бота).
             </p>
           </section>
         </div>
@@ -134,15 +383,130 @@ export function App() {
     );
   }
 
+  if (selectedGroupId === null) {
+    return (
+      <main class="app-shell no-nav">
+        <div class="screen">
+          <header class="screen-header">
+            <div>
+              <h1 class="page-title">Мои группы</h1>
+              <p class="page-subtitle">Выберите группу для просмотра поездок</p>
+            </div>
+          </header>
+
+          {groupsLoading || (accessibleGroups === null && !groupsError) ? (
+            <section class="card loading-state" role="status">
+              <span class="spinner" aria-hidden="true" />
+              <p>Загружаем ваши группы…</p>
+            </section>
+          ) : groupsError ? (
+            <section class="card stack" role="alert">
+              <h2 class="card-title">Не удалось загрузить список групп</h2>
+              <p>{groupsError}</p>
+              <button
+                type="button"
+                class="btn btn-primary btn-block"
+                onClick={() => {
+                  hapticImpact("light");
+                  setGroupsAttempt((v) => v + 1);
+                }}
+              >
+                Повторить
+              </button>
+            </section>
+          ) : accessibleGroups && accessibleGroups.length === 0 ? (
+            <section class="card stack text-center">
+              <h2 class="card-title">Группы пока не найдены</h2>
+              <p class="hint">
+                Добавьте бота в Telegram-группу с друзьями и запустите там
+                команду /start или /app.
+              </p>
+              <button
+                type="button"
+                class="btn btn-secondary btn-block"
+                onClick={() => {
+                  hapticImpact("light");
+                  setGroupsAttempt((v) => v + 1);
+                }}
+              >
+                Обновить список
+              </button>
+            </section>
+          ) : (
+            <div class="group-option-list">
+              {(accessibleGroups ?? []).map((group) => (
+                <button
+                  key={group.id}
+                  type="button"
+                  class="group-option"
+                  onClick={() => {
+                    hapticImpact("light");
+                    handleSelectGroup(group.id);
+                  }}
+                >
+                  <span class="group-option-main">
+                    <span class="group-option-title">
+                      {group.title || `Группа #${group.id}`}
+                    </span>
+                    <span class="group-option-meta">
+                      {group.active_trip_name ? (
+                        <span class="badge badge-success badge-xs">
+                          {group.active_trip_name}
+                        </span>
+                      ) : (
+                        <span>
+                          {group.trips_count > 0
+                            ? `В архиве: ${formatTripsCount(group.trips_count)}`
+                            : "Поездок пока нет"}
+                        </span>
+                      )}
+                      {group.is_admin && (
+                        <span class="badge badge-admin badge-xs">Админ</span>
+                      )}
+                    </span>
+                  </span>
+
+                  <svg
+                    width="18"
+                    height="18"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="var(--hint)"
+                    stroke-width="2"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="m9 18 6-6-6-6" />
+                  </svg>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      </main>
+    );
+  }
+
   return (
     <GroupApp
-      groupId={start.groupId}
-      expenseId={start.expenseId}
+      key={selectedGroupId}
+      groupId={selectedGroupId}
+      expenseId={selectedExpenseId}
+      accessibleGroups={accessibleGroups}
+      onSelectGroup={handleSelectGroup}
+      onSyncGroupSummary={handleSyncGroupSummary}
     />
   );
 }
 
-function GroupApp({ groupId, expenseId }: GroupAppProps) {
+function GroupApp({
+  groupId,
+  expenseId,
+  accessibleGroups,
+  onSelectGroup,
+  onSyncGroupSummary,
+}: GroupAppProps) {
   const [data, setData] = useState<AppData | null>(null);
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
@@ -159,6 +523,7 @@ function GroupApp({ groupId, expenseId }: GroupAppProps) {
   const [formBusy, setFormBusy] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsBusy, setSettingsBusy] = useState(false);
+  const [groupSwitcherOpen, setGroupSwitcherOpen] = useState(false);
   const [busy, setBusy] = useState(false);
 
   const mutationLock = useRef(false);
@@ -252,9 +617,14 @@ function GroupApp({ groupId, expenseId }: GroupAppProps) {
   }, []);
 
   useEffect(() => {
-    const overlayActive = form !== null || settingsOpen;
+    const overlayActive = form !== null || settingsOpen || groupSwitcherOpen;
 
     setBackButton(overlayActive, () => {
+      if (groupSwitcherOpen) {
+        setGroupSwitcherOpen(false);
+        return;
+      }
+
       if (form !== null) {
         if (formBusy) {
           return;
@@ -275,7 +645,16 @@ function GroupApp({ groupId, expenseId }: GroupAppProps) {
     });
 
     return () => setBackButton(false);
-  }, [form, formDirty, formBusy, closeForm, settingsOpen, settingsBusy, closeSettings]);
+  }, [
+    form,
+    formDirty,
+    formBusy,
+    closeForm,
+    settingsOpen,
+    settingsBusy,
+    closeSettings,
+    groupSwitcherOpen,
+  ]);
 
   useEffect(() => {
     setClosingConfirmation(form !== null && formDirty);
@@ -300,11 +679,19 @@ function GroupApp({ groupId, expenseId }: GroupAppProps) {
       const otherTrips = previous.bootstrap.trips.filter(
         (item) => item.id !== trip.id,
       );
+      const nextTrips = [trip, ...otherTrips];
+
+      onSyncGroupSummary(
+        groupId,
+        active ? trip.id : null,
+        active ? trip.name : null,
+        nextTrips.length,
+      );
 
       return {
         bootstrap: {
           ...previous.bootstrap,
-          trips: [trip, ...otherTrips],
+          trips: nextTrips,
           active_trip_id: active ? trip.id : null,
         },
         detail: active ? updated : null,
@@ -384,8 +771,30 @@ function GroupApp({ groupId, expenseId }: GroupAppProps) {
             >
               Повторить
             </button>
+
+            {accessibleGroups && accessibleGroups.length > 1 && (
+              <button
+                type="button"
+                class="btn btn-secondary btn-block"
+                onClick={() => {
+                  hapticImpact("light");
+                  setGroupSwitcherOpen(true);
+                }}
+              >
+                Выбрать другую группу
+              </button>
+            )}
           </section>
         </div>
+
+        {groupSwitcherOpen && accessibleGroups && (
+          <GroupSwitcherModal
+            groups={accessibleGroups}
+            currentGroupId={groupId}
+            onSelect={onSelectGroup}
+            onClose={() => setGroupSwitcherOpen(false)}
+          />
+        )}
       </main>
     );
   }
@@ -590,8 +999,70 @@ function GroupApp({ groupId, expenseId }: GroupAppProps) {
     .filter(Boolean)
     .join(" ");
 
+  const showGroupSwitcher =
+    !hideBottomNav &&
+    accessibleGroups !== null &&
+    accessibleGroups.length > 1;
+  const currentGroupLabel =
+    bootstrap.group.title ||
+    accessibleGroups?.find((g) => g.id === groupId)?.title ||
+    `Группа #${groupId}`;
+
   return (
     <div class={shellClass}>
+      {showGroupSwitcher && (
+        <div class="group-bar">
+          <button
+            type="button"
+            class="group-switcher-btn"
+            aria-label="Переключить группу"
+            disabled={busy}
+            onClick={() => {
+              hapticImpact("light");
+              setGroupSwitcherOpen(true);
+            }}
+          >
+            <span class="group-switcher-left">
+              <svg
+                class="group-switcher-icon"
+                width="16"
+                height="16"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+                <circle cx="9" cy="7" r="4" />
+                <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
+                <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+              </svg>
+              <span class="group-switcher-name">{currentGroupLabel}</span>
+            </span>
+
+            <span class="group-switcher-right">
+              <span>{accessibleGroups.length}</span>
+              <svg
+                width="16"
+                height="16"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <path d="m6 9 6 6 6-6" />
+              </svg>
+            </span>
+          </button>
+        </div>
+      )}
+
       {form && detail ? (
         <ExpenseFormScreen
           key={form.editing?.version ?? "create"}
@@ -741,6 +1212,15 @@ function GroupApp({ groupId, expenseId }: GroupAppProps) {
             ))}
           </div>
         </nav>
+      )}
+
+      {groupSwitcherOpen && accessibleGroups && (
+        <GroupSwitcherModal
+          groups={accessibleGroups}
+          currentGroupId={groupId}
+          onSelect={onSelectGroup}
+          onClose={() => setGroupSwitcherOpen(false)}
+        />
       )}
 
       {toast && (

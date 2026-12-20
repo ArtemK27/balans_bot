@@ -291,10 +291,11 @@ export function allocateByWeights(
   requireInteger(amountKopecks, "Сумма");
   requireInteger(expenseId, "Идентификатор траты");
 
-  if (amountKopecks <= 0) {
-    throw new RangeError("Сумма должна быть больше нуля.");
+  if (amountKopecks === 0) {
+    throw new RangeError("Сумма не может быть равна нулю.");
   }
 
+  const negative = amountKopecks < 0;
   const allocations: Record<number, number> = {};
   const positive: WeightedMember[] = [];
   let totalWeight = 0n;
@@ -328,7 +329,8 @@ export function allocateByWeights(
     throw new RangeError("Сумма долей должна быть больше нуля.");
   }
 
-  const amount = BigInt(amountKopecks);
+  const signedAmount = BigInt(amountKopecks);
+  const amount = negative ? -signedAmount : signedAmount;
   const count = BigInt(positive.length);
   const rotationId = BigInt(expenseId);
   const remainders: AllocationRemainder[] = [];
@@ -381,13 +383,22 @@ export function allocateByWeights(
     }
   }
 
+  if (negative) {
+    for (const key of Object.keys(allocations)) {
+      const id = Number(key);
+      if (allocations[id] !== 0) {
+        allocations[id] = -allocations[id];
+      }
+    }
+  }
+
   let allocated = 0n;
 
   for (const value of Object.values(allocations)) {
     allocated += BigInt(value);
   }
 
-  if (allocated !== amount) {
+  if (allocated !== signedAmount) {
     throw new RangeError("Сумма распределённых долей не совпадает с тратой.");
   }
 

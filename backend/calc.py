@@ -170,12 +170,16 @@ def allocate_by_weights(
     amount_kopecks: int,
     weights: dict[int, int],
 ) -> dict[int, int]:
-    """Split amount_kopecks proportionally to positive integer weights using Largest Remainder.
+    """Split non-zero amount_kopecks proportionally to positive integer weights using Largest Remainder.
 
+    Supports negative amounts (refunds) symmetrically by allocating abs(amount_kopecks) and negating.
     Tie-breaker: (remainder DESC, (member_id + expense_id) % N ASC, member_id ASC).
     """
-    if amount_kopecks <= 0:
-        raise CalculationError(f"amount_kopecks must be > 0, got {amount_kopecks}")
+    if amount_kopecks == 0:
+        raise CalculationError("amount_kopecks must be non-zero, got 0")
+
+    sign = -1 if amount_kopecks < 0 else 1
+    abs_amount = abs(amount_kopecks)
 
     positive: list[tuple[int, int]] = []
     zero_members: list[int] = []
@@ -198,14 +202,14 @@ def allocate_by_weights(
     base_sum = 0
 
     for member_id, weight in positive:
-        numerator = amount_kopecks * weight
+        numerator = abs_amount * weight
         base = numerator // total_weight
         rem = numerator % total_weight
         bases[member_id] = base
         base_sum += base
         remainders.append((member_id, rem))
 
-    leftover = amount_kopecks - base_sum
+    leftover = abs_amount - base_sum
     assert 0 <= leftover < n
 
     if leftover > 0:
@@ -219,6 +223,9 @@ def allocate_by_weights(
         for member_id, _ in remainders[:leftover]:
             bases[member_id] += 1
 
+    if sign < 0:
+        bases = {mid: (-val if val else 0) for mid, val in bases.items()}
+
     assert sum(bases.values()) == amount_kopecks
     return bases
 
@@ -229,9 +236,9 @@ def allocate_expense(
     known_member_ids: set[int] | None = None,
 ) -> ExpenseAllocation:
     """Compute per-member kopeck allocation for a single expense."""
-    if expense.amount_kopecks <= 0:
+    if expense.amount_kopecks == 0:
         raise CalculationError(
-            f"Expense {expense.expense_id} amount must be > 0, got {expense.amount_kopecks}"
+            f"Expense {expense.expense_id} amount must be non-zero, got 0"
         )
 
     if known_member_ids is not None and expense.payer_member_id not in known_member_ids:
@@ -318,9 +325,13 @@ def allocate_expense(
                 raise CalculationError(
                     f"Missing amount_kopecks for member_id={share.member_id} in expense {expense.expense_id}"
                 )
-            if share.amount_kopecks < 0:
+            if expense.amount_kopecks > 0 and share.amount_kopecks < 0:
                 raise CalculationError(
                     f"Negative amount_kopecks for member_id={share.member_id} in expense {expense.expense_id}"
+                )
+            if expense.amount_kopecks < 0 and share.amount_kopecks > 0:
+                raise CalculationError(
+                    f"Positive amount_kopecks for member_id={share.member_id} in refund {expense.expense_id}"
                 )
             allocations_exact[share.member_id] = share.amount_kopecks
 

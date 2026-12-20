@@ -228,17 +228,21 @@ async def notify_expense_created(
     desc = html.escape(expense.description)
     review_suffix = " · <i>уточнить</i> 👀" if expense.needs_review else ""
     review_bullet = " 👀" if expense.needs_review else ""
+    is_refund = expense.amount_kopecks < 0
+    icon = "↩️" if is_refund else "➕"
     if actor_user_id != payer_user_id:
+        action = "внёс(ла) возврат за" if is_refund else "внёс(ла) за"
         header = (
-            f"➕ <b>{html.escape(actor_name)}</b> внёс(ла) за "
+            f"{icon} <b>{html.escape(actor_name)}</b> {action} "
             f"<b>{html.escape(payer_name)}</b> · <b>{amt}</b>"
         )
         bullet = (
-            f"➕ <b>{amt}</b> · «{desc}» <i>(за {html.escape(payer_name)})</i>{review_bullet}"
+            f"{icon} <b>{amt}</b> · «{desc}» <i>(за {html.escape(payer_name)})</i>{review_bullet}"
         )
     else:
-        header = f"➕ <b>{html.escape(payer_name)}</b> · <b>{amt}</b>"
-        bullet = f"➕ <b>{amt}</b> · «{desc}»{review_bullet}"
+        suffix = " <i>(возврат)</i>" if is_refund else ""
+        header = f"{icon} <b>{html.escape(payer_name)}</b> · <b>{amt}</b>{suffix}"
+        bullet = f"{icon} <b>{amt}</b> · «{desc}»{review_bullet}"
 
     await _send_or_coalesce(
         bot,
@@ -334,14 +338,15 @@ async def notify_expense_deleted(
     amt = html.escape(format_rubles(expense.amount_kopecks, nbsp=True))
     desc = html.escape(expense.description)
     payer = html.escape(payer_name)
+    noun = "возврат" if expense.amount_kopecks < 0 else "трату"
     if is_foreign_admin_delete:
         text = (
-            f"🛡 <b>Админ {html.escape(actor_name)}</b> удалил(а) трату:\n"
+            f"🛡 <b>Админ {html.escape(actor_name)}</b> удалил(а) {noun}:\n"
             f"🗑 <b>{amt}</b> · «{desc}» <i>({payer})</i>"
         )
     else:
         text = (
-            f"🗑 <b>{html.escape(actor_name)}</b> удалил(а) трату:\n"
+            f"🗑 <b>{html.escape(actor_name)}</b> удалил(а) {noun}:\n"
             f"<b>{amt}</b> · «{desc}» <i>({payer})</i>"
         )
     bullet = f"🗑 <b>{amt}</b> · «{desc}» <i>({payer})</i>"

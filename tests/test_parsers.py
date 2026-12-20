@@ -25,6 +25,11 @@ from backend.parsers import ParseError, parse_amount_kopecks, parse_persons_x100
         ("1200р+350р", 155000),
         ("1200+350₽", 155000),
         ("0.01", 1),
+        ("-100", -10000),
+        ("-2000", -200000),
+        ("-2000,50", -200050),
+        ("-2000р", -200000),
+        ("\u22121500₽", -150000),
     ],
 )
 def test_parse_amount_kopecks_valid(raw: str, expected: int) -> None:
@@ -38,7 +43,10 @@ def test_parse_amount_kopecks_valid(raw: str, expected: int) -> None:
         "   ",
         "0",
         "0.00",
-        "-100",
+        "-0",
+        "-0.00",
+        "--100",
+        "-100+50",
         "100-50",
         "100+0",
         "1200+",

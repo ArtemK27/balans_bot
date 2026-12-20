@@ -40,8 +40,10 @@ export interface ExpenseFormScreenProps {
 }
 
 type SelectedMode = "family" | "equal" | "saved";
+type EntryKind = "expense" | "refund";
 
 interface ExpenseFormData {
+  kind: EntryKind;
   amount: string;
   description: string;
   dateTime: string;
@@ -119,6 +121,9 @@ function isValidForm(value: unknown): value is ExpenseFormData {
   }
 
   return (
+    (value.kind === undefined ||
+      value.kind === "expense" ||
+      value.kind === "refund") &&
     typeof value.amount === "string" &&
     typeof value.description === "string" &&
     typeof value.dateTime === "string" &&
@@ -155,7 +160,7 @@ function isPendingRequest(
     Number.isSafeInteger(value.payer_member_id) &&
     typeof value.amount_kopecks === "number" &&
     Number.isSafeInteger(value.amount_kopecks) &&
-    value.amount_kopecks > 0 &&
+    value.amount_kopecks !== 0 &&
     typeof value.description === "string" &&
     (value.needs_review === undefined ||
       typeof value.needs_review === "boolean") &&
@@ -203,7 +208,9 @@ function buildForm(
       }
 
       if (share.amount_kopecks !== null) {
-        exactAmounts[share.member_id] = kopecksToInput(share.amount_kopecks);
+        exactAmounts[share.member_id] = kopecksToInput(
+          Math.abs(share.amount_kopecks),
+        );
       }
     }
   }
@@ -217,7 +224,8 @@ function buildForm(
   }
 
   return {
-    amount: expense ? kopecksToInput(expense.amount_kopecks) : "",
+    kind: expense && expense.amount_kopecks < 0 ? "refund" : "expense",
+    amount: expense ? kopecksToInput(Math.abs(expense.amount_kopecks)) : "",
     description: expense?.description ?? "",
     dateTime: timestampToDateTimeLocal(timestamp, detail.trip.timezone),
     originalTimestamp: timestamp,
@@ -271,6 +279,7 @@ function loadInitialState(props: ExpenseFormScreenProps): InitialState {
 
     const form: ExpenseFormData = {
       ...draft.form,
+      kind: draft.form.kind === "refund" ? "refund" : "expense",
       needsReview: Boolean(draft.form.needsReview),
     };
 
@@ -333,6 +342,7 @@ function calculateDistribution(
   let allocations: Record<number, number> = {};
   let error: string | null = null;
   let exactTotal = 0;
+  const sign = form.kind === "refund" ? -1 : 1;
 
   if (form.mode === "by_family_auto") {
     Object.assign(weights, active);
@@ -395,10 +405,10 @@ function calculateDistribution(
 
       if (exact) {
         exactTotal += parsed.value;
-        allocations[member.id] = parsed.value;
+        allocations[member.id] = parsed.value * sign;
         shares.push({
           member_id: member.id,
-          amount_kopecks: parsed.value,
+          amount_kopecks: parsed.value * sign,
         });
       } else {
         weights[member.id] = parsed.value;
@@ -427,7 +437,7 @@ function calculateDistribution(
     Object.keys(weights).length > 0
   ) {
     try {
-      allocations = allocateByWeights(amount, weights, expense?.id ?? 0);
+      allocations = allocateByWeights(amount * sign, weights, expense?.id ?? 0);
     } catch (reason: unknown) {
       error = reason instanceof Error
         ? reason.message
@@ -474,9 +484,9 @@ function calculatePendingPreview(
     }
   } else if (pending.split_mode === "exact_amounts") {
     for (const share of shares) {
-      if (share.amount_kopecks != null && share.amount_kopecks > 0) {
+      if (share.amount_kopecks != null && share.amount_kopecks !== 0) {
         allocations[share.member_id] = share.amount_kopecks;
-        exactTotal += share.amount_kopecks;
+        exactTotal += Math.abs(share.amount_kopecks);
       }
     }
   } else {
@@ -556,6 +566,7 @@ function ExpenseEditor(props: ExpenseFormScreenProps) {
       ? dirty
       : pending !== null ||
         restored ||
+        form.kind !== initial.kind ||
         form.amount.trim().length > 0 ||
         form.description.trim().length > 0 ||
         form.selectedIds.length > 0 ||
@@ -884,9 +895,10 @@ function ExpenseEditor(props: ExpenseFormScreenProps) {
           return;
         }
 
+        const sign = form.kind === "refund" ? -1 : 1;
         const common = {
           payer_member_id: payer.id,
-          amount_kopecks: amount,
+          amount_kopecks: amount * sign,
           description: form.description.trim(),
           spent_at: spentAt,
           split_mode: form.mode,
@@ -974,7 +986,17 @@ function ExpenseEditor(props: ExpenseFormScreenProps) {
     }
     dirtyCallback.current(false);
     hapticNotification("success");
-    onSaved(updated, baseExpense ? "Трата изменена." : "Трата добавлена.");
+    const isRefund = form.kind === "refund";
+    onSaved(
+      updated,
+      baseExpense
+        ? isRefund
+          ? "Возврат изменён."
+          : "Трата изменена."
+        : isRefund
+          ? "Возврат добавлен."
+          : "Трата добавлена.",
+    );
   }
 
   return (
@@ -982,7 +1004,13 @@ function ExpenseEditor(props: ExpenseFormScreenProps) {
       <header class="screen-header">
         <div>
           <h1 class="page-title">
-            {baseExpense ? "Редактирование траты" : "Новая трата"}
+            {form.kind === "refund"
+              ? baseExpense
+                ? "Редактирование возврата"
+                : "Новый возврат"
+              : baseExpense
+                ? "Редактирование траты"
+                : "Новая трата"}
           </h1>
           <p class="page-subtitle">{trip.name}</p>
         </div>
@@ -1088,8 +1116,33 @@ function ExpenseEditor(props: ExpenseFormScreenProps) {
           disabled={busy || !!pending || !editable || conflict || saved}
         >
           <div class="card stack">
+            <div class="segmented" role="group" aria-label="Тип записи">
+              <button
+                type="button"
+                aria-pressed={form.kind === "expense"}
+                onClick={() => {
+                  hapticImpact("light");
+                  change({ kind: "expense" });
+                }}
+              >
+                Расход
+              </button>
+              <button
+                type="button"
+                aria-pressed={form.kind === "refund"}
+                onClick={() => {
+                  hapticImpact("light");
+                  change({ kind: "refund" });
+                }}
+              >
+                Возврат
+              </button>
+            </div>
+
             <label class="field">
-              <span>Сумма, ₽</span>
+              <span>
+                {form.kind === "refund" ? "Сумма возврата, ₽" : "Сумма, ₽"}
+              </span>
               <input
                 ref={amountInputRef}
                 class="amount-input"
@@ -1104,7 +1157,19 @@ function ExpenseEditor(props: ExpenseFormScreenProps) {
                 }
                 onInput={(event) => {
                   autoAmountSynced.current = false;
-                  change({ amount: event.currentTarget.value });
+                  const raw = event.currentTarget.value;
+                  const trimmedLeading = raw.trimStart();
+                  if (
+                    trimmedLeading.startsWith("-") ||
+                    trimmedLeading.startsWith("\u2212")
+                  ) {
+                    change({
+                      kind: "refund",
+                      amount: trimmedLeading.slice(1).trimStart(),
+                    });
+                  } else {
+                    change({ amount: raw });
+                  }
                 }}
               />
               {parsedAmount.ok && form.amount.includes("+") ? (
@@ -1125,7 +1190,11 @@ function ExpenseEditor(props: ExpenseFormScreenProps) {
               <span>Описание</span>
               <input
                 type="text"
-                placeholder="Например, продукты на ужин"
+                placeholder={
+                  form.kind === "refund"
+                    ? "Например, возврат залога за квартиру"
+                    : "Например, продукты на ужин"
+                }
                 maxLength={300}
                 value={form.description}
                 aria-invalid={
@@ -1143,11 +1212,15 @@ function ExpenseEditor(props: ExpenseFormScreenProps) {
             </label>
 
             <div class="field">
-              <span class="field-label">Кто оплатил</span>
+              <span class="field-label">
+                {form.kind === "refund" ? "Кто получил возврат" : "Кто оплатил"}
+              </span>
               <div
                 class="payer-chips"
                 role="group"
-                aria-label="Кто оплатил"
+                aria-label={
+                  form.kind === "refund" ? "Кто получил возврат" : "Кто оплатил"
+                }
               >
                 {members.map((member) => (
                   <button
@@ -1171,7 +1244,9 @@ function ExpenseEditor(props: ExpenseFormScreenProps) {
                 <span class="field-error">
                   {members.length === 0
                     ? "Сначала добавьте участников поездки."
-                    : "Выберите, кто оплатил трату."}
+                    : form.kind === "refund"
+                      ? "Выберите, кто получил возврат."
+                      : "Выберите, кто оплатил трату."}
                 </span>
               )}
             </div>
@@ -1463,13 +1538,13 @@ function ExpenseEditor(props: ExpenseFormScreenProps) {
                           {!exact && (
                             <span
                               class={
-                                weightedAlloc != null && weightedAlloc > 0
+                                weightedAlloc != null && weightedAlloc !== 0
                                   ? "share-calc active"
                                   : "share-calc"
                               }
                               aria-live="polite"
                             >
-                              {weightedAlloc != null && weightedAlloc > 0
+                              {weightedAlloc != null && weightedAlloc !== 0
                                 ? `= ${formatRubles(weightedAlloc)}`
                                 : "—"}
                             </span>

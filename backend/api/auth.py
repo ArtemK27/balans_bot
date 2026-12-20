@@ -136,6 +136,27 @@ def verify_init_data(
     )
 
 
+def authenticate_init_data(
+    *,
+    raw_init_data: str | None,
+    bot_token: str,
+) -> TelegramWebAppUser:
+    """Authenticate Telegram WebApp initData header without binding to a specific group."""
+    if not raw_init_data:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Откройте Mini App через Telegram",
+        )
+
+    try:
+        return verify_init_data(raw_init_data, bot_token)
+    except InitDataError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=str(exc),
+        ) from exc
+
+
 async def authorize_group_member(
     *,
     raw_init_data: str | None,
@@ -147,19 +168,7 @@ async def authorize_group_member(
     require_admin: bool = False,
 ) -> GroupAuthContext:
     """Authenticate initData and verify group membership (and optionally admin role)."""
-    if not raw_init_data:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Откройте Mini App через кнопку в Telegram-группе",
-        )
-
-    try:
-        user = verify_init_data(raw_init_data, bot_token)
-    except InitDataError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail=str(exc),
-        ) from exc
+    user = authenticate_init_data(raw_init_data=raw_init_data, bot_token=bot_token)
 
     group = await repo.get_group_by_id(group_id)
     if group is None:

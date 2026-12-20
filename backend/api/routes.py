@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import html
 import io
 import logging
@@ -12,6 +13,7 @@ from fastapi import APIRouter, Header, HTTPException, Query, Request, Response, 
 
 from backend.api.auth import (
     GroupAuthContext,
+    authenticate_init_data,
     authorize_group_member,
     parse_start_param,
 )
@@ -27,6 +29,7 @@ from backend.api.notify import (
     notify_trip_reopened,
 )
 from backend.api.schemas import (
+    AccessibleGroupDTO,
     BootstrapResponse,
     CreateExpenseRequest,
     CreateTripRequest,
@@ -35,6 +38,7 @@ from backend.api.schemas import (
     GroupDTO,
     JoinTripRequest,
     MemberDTO,
+    MyGroupsResponse,
     PeriodDTO,
     TransferDTO,
     TripDetailResponse,
@@ -44,6 +48,7 @@ from backend.api.schemas import (
     UpdateTripRequest,
     ViewerDTO,
 )
+from backend.bot.permissions import PermissionCheckError
 from backend.calc import ExpenseShareInput
 from backend.report import render_balans_html
 from backend.repository import (
@@ -229,8 +234,94 @@ async def _build_trip_detail(
 
 
 # ------------------------------------------------------------------
-# Bootstrap & Trips
+# Accessible groups (/api/me/groups) & Bootstrap / Trips
 # ------------------------------------------------------------------
+
+
+@api_router.get("/me/groups", response_model=MyGroupsResponse)
+async def list_my_groups(
+    request: Request,
+    x_telegram_init_data: str | None = Header(default=None),
+) -> MyGroupsResponse:
+    runtime = request.app.state.runtime
+    user = authenticate_init_data(
+        raw_init_data=x_telegram_init_data,
+        bot_token=runtime.settings.bot_token,
+    )
+    if runtime.bot is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Telegram-бот не активен — невозможно проверить членство в группах",
+        )
+
+    repo: TripRepository = runtime.repo
+    candidates = await repo.list_groups_with_summary()
+    sem = asyncio.Semaphore(8)
+
+    async def _check_candidate(item: object) -> AccessibleGroupDTO | None:
+        from backend.repository import GroupSummary
+
+        assert isinstance(item, GroupSummary)
+        async with sem:
+            try:
+                access = await runtime.permissions.get_access(
+                    runtime.bot,
+                    item.group.telegram_chat_id,
+                    user.user_id,
+                )
+            except PermissionCheckError as exc:
+                logger.warning(
+                    "Skipping group_id=%s chat_id=%s in /me/groups: %s",
+                    item.group.id,
+                    item.group.telegram_chat_id,
+                    exc,
+                )
+                return None
+
+            if not access.is_member:
+                return None
+
+            title = item.group.title.strip()
+            if not title:
+                try:
+                    chat_info = await runtime.bot.get_chat(item.group.telegram_chat_id)
+                    fetched_title = (getattr(chat_info, "title", None) or "").strip()
+                    if fetched_title:
+                        title = fetched_title
+                        await repo.ensure_group(item.group.telegram_chat_id, title)
+                except (TelegramAPIError, AttributeError) as exc:
+                    logger.debug(
+                        "Could not backfill title for group_id=%s chat_id=%s: %s",
+                        item.group.id,
+                        item.group.telegram_chat_id,
+                        exc,
+                    )
+
+            if not title:
+                title = (
+                    item.active_trip_name
+                    or item.latest_trip_name
+                    or f"Группа #{item.group.id}"
+                )
+
+            return AccessibleGroupDTO(
+                id=item.group.id,
+                title=title,
+                default_timezone=item.group.default_timezone,
+                is_admin=access.is_admin,
+                active_trip_id=item.active_trip_id,
+                active_trip_name=item.active_trip_name,
+                trips_count=item.trips_count,
+            )
+
+    checked = await asyncio.gather(*(_check_candidate(c) for c in candidates))
+    accessible = [item for item in checked if item is not None]
+
+    return MyGroupsResponse(
+        user_id=user.user_id,
+        display_name=user.display_name,
+        groups=accessible,
+    )
 
 
 @api_router.get("/groups/{group_id}/bootstrap", response_model=BootstrapResponse)
@@ -250,10 +341,16 @@ async def get_group_bootstrap(
     if parsed is not None and parsed[0] == group_id:
         initial_expense_id = parsed[1]
 
+    group_title = auth_ctx.group.title.strip() or (
+        active.name
+        if active is not None
+        else (trips[0].name if trips else f"Группа #{auth_ctx.group.id}")
+    )
+
     return BootstrapResponse(
         group=GroupDTO(
             id=auth_ctx.group.id,
-            title=auth_ctx.group.title,
+            title=group_title,
             default_timezone=auth_ctx.group.default_timezone,
         ),
         viewer=ViewerDTO(

@@ -710,7 +710,13 @@ export function ExpensesScreen(props: ExpensesScreenProps) {
                               {expense.description || "Без описания"}
                             </span>
 
-                            <span class="amount">
+                            <span
+                              class={
+                                expense.amount_kopecks < 0
+                                  ? "amount amount-pos"
+                                  : "amount"
+                              }
+                            >
                               {formatRubles(expense.amount_kopecks)}
                             </span>
                           </span>
@@ -726,6 +732,12 @@ export function ExpensesScreen(props: ExpensesScreenProps) {
                                 )}
                               </span>
                             </span>
+
+                            {expense.amount_kopecks < 0 && (
+                              <span class="badge badge-success badge-xs">
+                                Возврат
+                              </span>
+                            )}
 
                             {expense.needs_review && (
                               <span class="badge badge-warn badge-xs">
@@ -861,7 +873,9 @@ export function ExpensesScreen(props: ExpensesScreenProps) {
                               (confirm === expense ? (
                                 <div class="alert alert-warn stack-sm">
                                   <p>
-                                    Удалить трату на
+                                    {expense.amount_kopecks < 0
+                                      ? "Удалить возврат на"
+                                      : "Удалить трату на"}
                                     {" "}
                                     {formatRubles(expense.amount_kopecks)}?
                                   </p>

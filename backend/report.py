@@ -84,7 +84,10 @@ def render_balans_html(snapshot: TripSnapshot, calc: TripCalculation) -> str:
         alloc = alloc_by_expense[exp.id]
         dt_str = html.escape(format_timestamp(exp.spent_at, trip.timezone))
         desc_safe = html.escape(exp.description)
+        is_refund = exp.amount_kopecks < 0
         badge_parts = [f"<span class='badge'>{html.escape(_MODE_LABELS[exp.split_mode])}</span>"]
+        if is_refund:
+            badge_parts.append("<span class='badge refund'>возврат</span>")
         if exp.receipt_photo_file_id:
             badge_parts.append("<span class='badge receipt'>чек</span>")
         badges = " ".join(badge_parts)
@@ -93,22 +96,23 @@ def render_balans_html(snapshot: TripSnapshot, calc: TripCalculation) -> str:
         share_cells: list[str] = []
         for m in members:
             if m.id == exp.payer_member_id:
+                paid_cls = "num paid pos" if is_refund else "num paid"
                 paid_cells.append(
-                    f"<td class='num paid'>{html.escape(format_rubles(exp.amount_kopecks, with_currency=False))}</td>"
+                    f"<td class='{paid_cls}'>{html.escape(format_rubles(exp.amount_kopecks, with_currency=False))}</td>"
                 )
             else:
                 paid_cells.append("<td class='num empty'>—</td>")
 
             member_share = alloc.allocations.get(m.id, 0)
             if exp.split_mode == SplitMode.EXACT_AMOUNTS:
-                weight_text = "точно" if member_share > 0 else "—"
+                weight_text = "точно" if member_share != 0 else "—"
             else:
                 w = alloc.weights_x100.get(m.id, 0)
                 weight_text = format_persons(w) if w > 0 else "—"
 
             share_text = (
                 format_rubles(member_share, with_currency=False)
-                if member_share > 0
+                if member_share != 0
                 else "—"
             )
             share_cells.append(
@@ -273,7 +277,7 @@ th, td {{ padding: 8px 10px; border-bottom: 1px solid var(--border); white-space
     background: #f1f5f9;
     color: #475569;
 }}
-.badge.receipt {{ background: #ecfdf5; color: #047857; }}
+.badge.receipt, .badge.refund {{ background: #ecfdf5; color: #047857; }}
 .empty-state {{ text-align: center; color: var(--muted); padding: 20px; }}
 @media (max-width: 600px) {{
     body {{ padding: 10px; }}

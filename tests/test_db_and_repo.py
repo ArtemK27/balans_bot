@@ -35,6 +35,7 @@ async def test_wal_pragmas_and_idempotent_migrations(db: Database) -> None:
             "001_init.sql",
             "002_hardening.sql",
             "003_review_and_inactivity.sql",
+            "004_allow_refunds.sql",
         ]
 
     async with db.write_transaction() as conn:
@@ -337,3 +338,116 @@ async def test_concurrent_writes_serialized_without_sqlite_busy(repo: TripReposi
     snap, calc = await repo.calculate_trip_by_id(trip.id)
     assert len(snap.expenses) == 40
     assert calc.total_kopecks == sum(100_00 + i for i in range(40))
+
+
+async def test_migration_004_preserves_shares_receipts_and_allows_refunds(
+    tmp_path: Path,
+) -> None:
+    """Upgrading a pre-004 populated DB must keep all rows intact and enforce FKs afterwards."""
+    migrations_dir = Path(__file__).resolve().parent.parent / "migrations"
+    pre_dir = tmp_path / "pre_migrations"
+    pre_dir.mkdir()
+    for name in ("001_init.sql", "002_hardening.sql", "003_review_and_inactivity.sql"):
+        (pre_dir / name).write_text(
+            (migrations_dir / name).read_text(encoding="utf-8"),
+            encoding="utf-8",
+        )
+
+    db_path = tmp_path / "upgrade_004.db"
+    db_pre = Database(db_path=db_path, migrations_dir=pre_dir)
+    await db_pre.connect()
+    try:
+        repo_pre = TripRepository(db_pre, default_timezone="Asia/Vladivostok")
+        g = await repo_pre.ensure_group(-100700, "Upgrade Test")
+        trip = await repo_pre.create_trip(
+            group_id=g.id, name="Поездка", created_by_user_id=1, start_at=1000
+        )
+        m1, _ = await repo_pre.join_trip(
+            trip_id=trip.id, user_id=1, display_name="A", persons_x100=200, start_at=1000
+        )
+        m2, _ = await repo_pre.join_trip(
+            trip_id=trip.id, user_id=2, display_name="B", persons_x100=300, start_at=1000
+        )
+        e1, _ = await repo_pre.create_expense(
+            trip_id=trip.id,
+            payer_member_id=m1.id,
+            created_by_user_id=1,
+            amount_kopecks=5000_00,
+            description="Жильё",
+            spent_at=1100,
+            split_mode=SplitMode.EXACT_AMOUNTS,
+            shares=(
+                ExpenseShareInput(m1.id, amount_kopecks=2000_00),
+                ExpenseShareInput(m2.id, amount_kopecks=3000_00),
+            ),
+            receipt_photo_file_id="AgAC_keep_me",
+            needs_review=True,
+        )
+    finally:
+        await db_pre.close()
+
+    # Now connect with full migrations including 004_allow_refunds.sql.
+    db_post = Database(db_path=db_path, migrations_dir=migrations_dir)
+    await db_post.connect()
+    try:
+        async with db_post.read_transaction() as conn:
+            fk_on = (await (await conn.execute("PRAGMA foreign_keys;")).fetchone())[0]
+            assert fk_on == 1
+            fk_issues = await (await conn.execute("PRAGMA foreign_key_check;")).fetchall()
+            assert fk_issues == []
+
+        repo_post = TripRepository(db_post, default_timezone="Asia/Vladivostok")
+        existing = await repo_post.get_expense(trip.id, e1.id)
+        assert existing is not None
+        assert existing.receipt_photo_file_id == "AgAC_keep_me"
+        assert existing.needs_review is True
+        assert len(existing.shares) == 2
+
+        # Negative auto refund and negative exact_amounts refund both work.
+        refund_auto, _ = await repo_post.create_expense(
+            trip_id=trip.id,
+            payer_member_id=m1.id,
+            created_by_user_id=1,
+            amount_kopecks=-1000_00,
+            description="Возврат залога",
+            spent_at=1200,
+        )
+        assert refund_auto.amount_kopecks == -1000_00
+
+        refund_exact, _ = await repo_post.create_expense(
+            trip_id=trip.id,
+            payer_member_id=m2.id,
+            created_by_user_id=2,
+            amount_kopecks=-500_00,
+            description="Возврат билета",
+            spent_at=1300,
+            split_mode=SplitMode.EXACT_AMOUNTS,
+            shares=(ExpenseShareInput(m2.id, amount_kopecks=-500_00),),
+        )
+        assert refund_exact.amount_kopecks == -500_00
+
+        # Zero amount is rejected by repository and SQLite CHECK constraint.
+        with pytest.raises(DomainValidationError):
+            await repo_post.create_expense(
+                trip_id=trip.id,
+                payer_member_id=m1.id,
+                created_by_user_id=1,
+                amount_kopecks=0,
+                description="Ноль",
+                spent_at=1400,
+            )
+
+        with pytest.raises(sqlite3.IntegrityError):
+            async with db_post.write_transaction() as conn:
+                await conn.execute(
+                    """
+                    INSERT INTO expenses (
+                        trip_id, payer_member_id, created_by_user_id,
+                        amount_kopecks, description, spent_at, split_mode,
+                        created_at, updated_at
+                    ) VALUES (?, ?, 1, 0, 'zero', 1400, 'by_family_auto', 1400, 1400)
+                    """,
+                    (trip.id, m1.id),
+                )
+    finally:
+        await db_post.close()
