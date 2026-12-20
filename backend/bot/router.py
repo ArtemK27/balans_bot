@@ -933,7 +933,7 @@ def build_router(ctx: BotContext) -> Router:
             await message.answer("Mini App пока не настроен (проверьте MINI_APP_SHORT_NAME).")
             return
         await message.answer(
-            "📱 <b>Mini App</b> — правки трат, чеки, участники и архив:",
+            "📱 <b>Mini App</b> — баланс, траты, поездка и архив:",
             parse_mode=ParseMode.HTML,
             reply_markup=kb,
         )

@@ -865,32 +865,152 @@ button.ghost {
   flex-shrink: 0;
 }
 
-.hero-status {
+.hero-status,
+.hero-status-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-height: 32px;
+  padding: 4px 6px;
+  margin-right: -6px;
+  border: 0;
+  border-radius: var(--radius-xs);
   color: var(--hint);
+  background: transparent;
   font-size: 13px;
   font-weight: 550;
   line-height: 1.25;
   white-space: nowrap;
 }
 
+.hero-status-btn:active:not(:disabled) {
+  background: var(--surface-muted);
+}
+
 .hero-status-active {
   color: var(--positive);
 }
 
-.hero-settings-btn {
-  flex: 0 0 34px;
-  width: 34px;
-  min-width: 34px;
-  height: 34px;
-  min-height: 34px;
-  padding: 0;
-  border-radius: 50%;
-  color: var(--hint);
-  background: transparent;
+.participation-card {
+  padding: 13px 14px;
 }
 
-.hero-settings-btn:active:not(:disabled) {
+.participation-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.participation-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.participation-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.status-dot {
+  flex: 0 0 8px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--hint);
+  opacity: 0.6;
+}
+
+.status-dot-active {
+  background: var(--positive);
+  opacity: 1;
+}
+
+.settings-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  min-height: 48px;
+  padding: 11px 14px;
+  border: 0;
+  border-radius: 0;
+  color: var(--text);
+  background: transparent;
+  font-size: 15px;
+  font-weight: 500;
+  text-align: left;
+  transition: background var(--transition);
+}
+
+.list > .settings-row + .settings-row {
+  border-top: 1px solid var(--separator);
+}
+
+.settings-row:not(.is-static):active:not(:disabled) {
   background: var(--surface-muted);
+}
+
+.settings-row-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+
+.settings-row-icon {
+  flex-shrink: 0;
+  color: var(--hint);
+}
+
+.settings-row-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settings-row-right {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.settings-row-value {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--hint);
+  font-size: 14px;
+  font-weight: 450;
+  text-align: right;
+}
+
+.settings-row-chevron {
+  flex-shrink: 0;
+  color: var(--hint);
+  opacity: 0.7;
+}
+
+.settings-row-warn .settings-row-icon,
+.settings-row-warn .settings-row-label {
+  color: var(--warning);
+}
+
+.trip-danger-section {
+  margin-top: 8px;
 }
 
 .hero-title {
@@ -3173,28 +3293,50 @@ button .spinner {
 
 .group-switcher-btn {
   width: 100%;
-  min-height: 38px;
-  padding: 7px 12px;
+  min-height: 40px;
+  padding: 6px 12px 6px 8px;
   justify-content: space-between;
   gap: 8px;
-  border: 1px solid var(--border);
+  border: 0;
   border-radius: var(--radius-sm);
   color: var(--text);
   background: var(--section-bg);
-  font-size: 13.5px;
+  font-size: 14px;
   font-weight: 600;
   box-shadow: var(--shadow-card);
+}
+
+.group-switcher-btn:active:not(:disabled) {
+  background: var(--surface-muted);
 }
 
 .group-switcher-left {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 9px;
   min-width: 0;
 }
 
-.group-switcher-icon {
+.group-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 26px;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
   color: var(--accent);
+  background: var(--accent-soft);
+  font-size: 12.5px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.group-avatar-lg {
+  flex: 0 0 34px;
+  width: 34px;
+  height: 34px;
+  font-size: 14.5px;
 }
 
 .group-switcher-name {
@@ -3207,11 +3349,8 @@ button .spinner {
 .group-switcher-right {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
   flex-shrink: 0;
   color: var(--hint);
-  font-size: 12.5px;
-  font-weight: 500;
 }
 
 .group-option-list {

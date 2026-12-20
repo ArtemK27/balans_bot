@@ -317,6 +317,8 @@ export function maybeEnableDevPreview(): boolean {
 
   const viewerUserId = 101;
   const isAdmin = params.get("role") !== "member";
+  const viewerJoined = params.get("joined") !== "0";
+  const emptyActive = params.get("empty") === "1";
 
   // 13.12.2026 19:20+10:00 (Asia/Vladivostok) = 1797153600
   const tripStart = 1797153600;
@@ -338,13 +340,19 @@ export function maybeEnableDevPreview(): boolean {
           inactivity_reminder_days: 5,
         },
         members: [
-          {
-            id: 1,
-            user_id: 101,
-            display_name: "Артём",
-            periods_version: 1,
-            periods: [{ id: 1, persons_x100: 200, start_at: tripStart, end_at: null }],
-          },
+          ...(viewerJoined
+            ? [
+                {
+                  id: 1,
+                  user_id: 101,
+                  display_name: "Артём",
+                  periods_version: 1,
+                  periods: [
+                    { id: 1, persons_x100: 200, start_at: tripStart, end_at: null },
+                  ],
+                },
+              ]
+            : []),
           {
             id: 2,
             user_id: 102,
@@ -527,7 +535,10 @@ export function maybeEnableDevPreview(): boolean {
     ],
   ]);
 
-  let activeTripId: number | null = 1;
+  let activeTripId: number | null = emptyActive ? null : 1;
+  if (emptyActive) {
+    trips.delete(1);
+  }
 
   window.Telegram = {
     WebApp: {

@@ -1,5 +1,3 @@
-import { useState } from "preact/hooks";
-
 import {
   copyText,
   hapticImpact,
@@ -7,8 +5,6 @@ import {
 
 import type {
   BootstrapResponse,
-  CreateTripRequest,
-  JoinTripRequest,
   TripDetailResponse,
 } from "../types";
 
@@ -16,22 +12,21 @@ import {
   formatPersonsLabel,
   formatRubles,
   formatTransferCopy,
-  parsePersonsX100,
   roundKopecksToRubles,
 } from "../utils/money";
 
 interface OverviewScreenProps {
   bootstrap: BootstrapResponse;
   tripDetail: TripDetailResponse | null;
+  showGroupSwitcher: boolean;
   busy: boolean;
   onOpenAddExpense: () => void;
-  onOpenSettings: () => void;
+  onOpenJoin: () => void;
+  onOpenCreateTrip: () => void;
   onOpenReviewExpenses: () => void;
-  onJoinTrip: (req: JoinTripRequest) => Promise<void>;
-  onCreateTrip: (req: CreateTripRequest) => Promise<void>;
   onToast: (msg: string) => void;
   onNavigateTab: (
-    tab: "overview" | "expenses" | "members" | "archive",
+    tab: "overview" | "expenses" | "trip" | "archive",
   ) => void;
 }
 
@@ -59,18 +54,11 @@ export function OverviewScreen(props: OverviewScreenProps) {
   const {
     bootstrap,
     tripDetail,
+    showGroupSwitcher,
     busy,
     onToast,
     onNavigateTab,
   } = props;
-
-  const [name, setName] = useState("");
-  const [copyMembers, setCopyMembers] = useState(false);
-  const [persons, setPersons] = useState("1");
-
-  const [startMode, setStartMode] = useState<
-    "now" | "trip_start"
-  >("now");
 
   async function copyAmount(value: number): Promise<void> {
     const { clipboard, display } = formatTransferCopy(value);
@@ -100,100 +88,67 @@ export function OverviewScreen(props: OverviewScreenProps) {
 
     return (
       <main class="screen">
-        <header class="screen-header">
-          <div>
-            <h1 class="page-title">{bootstrap.group.title}</h1>
-            <p class="page-subtitle">Обзор поездок</p>
-          </div>
-        </header>
+        {!showGroupSwitcher && (
+          <header class="screen-header">
+            <div>
+              <h1 class="page-title">{bootstrap.group.title}</h1>
+              <p class="page-subtitle">Обзор поездок</p>
+            </div>
+          </header>
+        )}
 
-        <section class="card stack">
+        <section class="card empty-state stack">
+          <svg
+            width="44"
+            height="44"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="var(--accent)"
+            stroke-width="1.6"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+            style={{ marginInline: "auto", opacity: 0.9 }}
+          >
+            <rect x="4" y="7" width="16" height="13" rx="2" />
+            <path d="M9 7V5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2" />
+            <path d="M4 12h16" />
+          </svg>
+
           <h2 class="card-title">Активных поездок нет</h2>
 
-          {bootstrap.viewer.is_admin ? (
-            <form
-              class="stack"
-              onSubmit={(event) => {
-                event.preventDefault();
+          <p class="hint">
+            {bootstrap.viewer.is_admin
+              ? "Создайте новую поездку, чтобы начать учёт общих расходов."
+              : "Попросите администратора группы создать поездку."}
+          </p>
 
-                if (busy || !name.trim()) {
-                  return;
-                }
-
-                void props.onCreateTrip({
-                  name: name.trim(),
-                  timezone: bootstrap.group.default_timezone,
-                  copy_from_trip_id:
-                    copyMembers && lastClosedTrip
-                      ? lastClosedTrip.id
-                      : null,
-                });
-              }}
-            >
-              <label class="field">
-                <span>Название поездки</span>
-
-                <input
-                  type="text"
-                  required
-                  value={name}
-                  disabled={busy}
-                  placeholder="Например, Байкал"
-                  autoComplete="off"
-                  onInput={(event) => {
-                    setName(event.currentTarget.value);
-                  }}
-                />
-              </label>
-
-              <p class="field-help">
-                Часовой пояс — {bootstrap.group.default_timezone}
-              </p>
-
-              {lastClosedTrip && (
-                <label class="choice-row">
-                  <input
-                    type="checkbox"
-                    checked={copyMembers}
-                    disabled={busy}
-                    onChange={(event) => {
-                      hapticImpact("light");
-                      setCopyMembers(event.currentTarget.checked);
-                    }}
-                  />
-
-                  <span>
-                    Скопировать участников из поездки
-                    {" "}«{lastClosedTrip.name}»
-                  </span>
-                </label>
-              )}
-
+          <div class="stack-sm" style={{ width: "100%" }}>
+            {bootstrap.viewer.is_admin && (
               <button
-                type="submit"
+                type="button"
                 class="btn btn-primary btn-block"
-                disabled={busy || !name.trim()}
-                onClick={() => hapticImpact("medium")}
+                disabled={busy}
+                onClick={() => {
+                  hapticImpact("medium");
+                  props.onOpenCreateTrip();
+                }}
               >
-                {busy ? "Создаём…" : "Создать поездку"}
+                + Создать поездку
               </button>
-            </form>
-          ) : (
-            <p class="hint">
-              Попросите администратора группы создать поездку.
-            </p>
-          )}
+            )}
 
-          {lastClosedTrip && (
-            <button
-              type="button"
-              class="btn btn-secondary btn-block"
-              disabled={busy}
-              onClick={() => onNavigateTab("archive")}
-            >
-              Открыть архив
-            </button>
-          )}
+            {lastClosedTrip && (
+              <button
+                type="button"
+                class="btn btn-secondary btn-block"
+                disabled={busy}
+                onClick={() => onNavigateTab("archive")}
+              >
+                Открыть архив
+              </button>
+            )}
+          </div>
         </section>
       </main>
     );
@@ -215,7 +170,6 @@ export function OverviewScreen(props: OverviewScreenProps) {
     (count, expense) => count + (expense.needs_review ? 1 : 0),
     0,
   );
-  const parsedPersons = parsePersonsX100(persons);
 
   return (
     <main class="screen">
@@ -224,40 +178,36 @@ export function OverviewScreen(props: OverviewScreenProps) {
           <h1 class="hero-title">{tripDetail.trip.name}</h1>
 
           <div class="hero-header-right">
-            <span
-              class={
-                active
-                  ? "hero-status hero-status-active"
-                  : "hero-status"
-              }
-            >
-              {active
-                ? "Участвую"
-                : me
-                  ? "Участие завершено"
-                  : "Не участвую"}
-            </span>
-
             <button
               type="button"
-              class="hero-settings-btn"
-              aria-label="Настройки поездки"
+              class={
+                active
+                  ? "hero-status-btn hero-status-active"
+                  : "hero-status-btn"
+              }
+              aria-label="Перейти к параметрам поездки"
               disabled={busy}
-              onClick={props.onOpenSettings}
+              onClick={() => onNavigateTab("trip")}
             >
+              <span>
+                {active
+                  ? "Участвую"
+                  : me
+                    ? "Участие завершено"
+                    : "Не участвую"}
+              </span>
               <svg
-                width="18"
-                height="18"
+                width="14"
+                height="14"
                 viewBox="0 0 24 24"
                 fill="none"
                 stroke="currentColor"
-                stroke-width="1.9"
+                stroke-width="2.2"
                 stroke-linecap="round"
                 stroke-linejoin="round"
                 aria-hidden="true"
               >
-                <circle cx="12" cy="12" r="3" />
-                <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" />
+                <path d="m9 18 6-6-6-6" />
               </svg>
             </button>
           </div>
@@ -303,15 +253,42 @@ export function OverviewScreen(props: OverviewScreenProps) {
           </div>
         )}
 
-        {members.length > 0 && (
-          <button
-            type="button"
-            class="btn btn-primary btn-block"
-            disabled={busy}
-            onClick={props.onOpenAddExpense}
-          >
-            + Добавить трату
-          </button>
+        {!active ? (
+          <div class="stack-sm">
+            <button
+              type="button"
+              class="btn btn-primary btn-block"
+              disabled={busy}
+              onClick={() => {
+                hapticImpact("medium");
+                props.onOpenJoin();
+              }}
+            >
+              {me ? "Вернуться в поездку" : "Присоединиться к поездке"}
+            </button>
+
+            {members.length > 0 && (
+              <button
+                type="button"
+                class="btn btn-secondary btn-block"
+                disabled={busy}
+                onClick={props.onOpenAddExpense}
+              >
+                + Добавить трату
+              </button>
+            )}
+          </div>
+        ) : (
+          members.length > 0 && (
+            <button
+              type="button"
+              class="btn btn-primary btn-block"
+              disabled={busy}
+              onClick={props.onOpenAddExpense}
+            >
+              + Добавить трату
+            </button>
+          )
         )}
       </section>
 
@@ -359,122 +336,6 @@ export function OverviewScreen(props: OverviewScreenProps) {
             <path d="m9 6 6 6-6 6" />
           </svg>
         </button>
-      )}
-
-      {!active && (
-        <form
-          class="card stack"
-          onSubmit={(event) => {
-            event.preventDefault();
-
-            if (!parsedPersons.ok || busy) {
-              return;
-            }
-
-            void props.onJoinTrip({
-              persons_x100: parsedPersons.value,
-              start_mode:
-                (me?.periods.length ?? 0) > 0
-                  ? "now"
-                  : hasExpenses
-                    ? startMode
-                    : "trip_start",
-            });
-          }}
-        >
-          <h2 class="card-title">
-            Присоединиться к поездке
-          </h2>
-
-          <label class="field">
-            <span>Доля семьи</span>
-
-            <input
-              type="text"
-              inputMode="decimal"
-              required
-              disabled={busy}
-              value={persons}
-              placeholder="1"
-              autoComplete="off"
-              aria-invalid={!parsedPersons.ok}
-              aria-describedby="persons-help"
-              onInput={(event) => {
-                setPersons(event.currentTarget.value);
-              }}
-            />
-
-            {parsedPersons.ok ? (
-              <span class="field-help" id="persons-help">
-                Например, 1 для одного человека или 2,5 для семьи.
-              </span>
-            ) : (
-              <span
-                class="field-error"
-                id="persons-help"
-                role="alert"
-              >
-                {parsedPersons.error}
-              </span>
-            )}
-          </label>
-
-          {(me?.periods.length ?? 0) > 0 ? (
-            <p class="field-help">
-              Повторное присоединение начнёт новый период участия с текущего
-              момента. Прошлые траты останутся без изменений.
-            </p>
-          ) : hasExpenses ? (
-            <fieldset disabled={busy}>
-              <legend>Когда начать участие?</legend>
-
-              <label class="choice-row">
-                <input
-                  type="radio"
-                  name="participation-start"
-                  value="trip_start"
-                  checked={startMode === "trip_start"}
-                  onChange={() => {
-                    hapticImpact("light");
-                    setStartMode("trip_start");
-                  }}
-                />
-
-                <span>С начала поездки</span>
-              </label>
-
-              <label class="choice-row">
-                <input
-                  type="radio"
-                  name="participation-start"
-                  value="now"
-                  checked={startMode === "now"}
-                  onChange={() => {
-                    hapticImpact("light");
-                    setStartMode("now");
-                  }}
-                />
-
-                <span>С текущего момента</span>
-              </label>
-
-              <p class="field-help">
-                {startMode === "trip_start"
-                  ? "Прошлые траты с автоматическим распределением пересчитаются."
-                  : "Прошлые траты с автоматическим распределением останутся без изменений."}
-              </p>
-            </fieldset>
-          ) : null}
-
-          <button
-            type="submit"
-            class="btn btn-primary btn-block"
-            disabled={busy || !parsedPersons.ok}
-            onClick={() => hapticImpact("medium")}
-          >
-            {busy ? "Подключаем…" : "Присоединиться"}
-          </button>
-        </form>
       )}
 
       <section class="section">
@@ -580,9 +441,9 @@ export function OverviewScreen(props: OverviewScreenProps) {
             type="button"
             class="btn btn-link"
             disabled={busy}
-            onClick={() => onNavigateTab("members")}
+            onClick={() => onNavigateTab("trip")}
           >
-            Участники
+            О поездке
           </button>
         </div>
 
