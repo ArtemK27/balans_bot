@@ -20,6 +20,7 @@ from backend.api.auth import (
 from backend.api.notify import (
     format_days_ru,
     format_member_join_notice,
+    format_periods_summary,
     notify_expense_created,
     notify_expense_deleted,
     notify_expense_updated,
@@ -403,13 +404,15 @@ async def create_trip_api(
     except (NotFoundError, ConflictError, DomainValidationError) as exc:
         raise _map_repo_error(exc) from exc
 
+    detail = await _build_trip_detail(repo, trip.id, auth_ctx)
     await notify_trip_created(
         runtime.bot,
         auth_ctx.group.telegram_chat_id,
         actor_name=auth_ctx.user.display_name,
         trip=trip,
+        copied_members_count=len(detail.members) if payload.copy_from_trip_id is not None else 0,
     )
-    return await _build_trip_detail(repo, trip.id, auth_ctx)
+    return detail
 
 
 @api_router.patch("/groups/{group_id}/trips/{trip_id}", response_model=TripDetailResponse)
@@ -423,7 +426,7 @@ async def update_trip_api(
     auth_ctx = await _auth(request, group_id, x_telegram_init_data, require_admin=True)
     runtime = request.app.state.runtime
     repo: TripRepository = runtime.repo
-    await _require_trip_in_group(repo, group_id, trip_id)
+    before = await _require_trip_in_group(repo, group_id, trip_id)
 
     try:
         updated = await repo.update_trip(
@@ -435,21 +438,39 @@ async def update_trip_api(
     except (NotFoundError, ConflictError, DomainValidationError) as exc:
         raise _map_repo_error(exc) from exc
 
-    reminder_label = (
-        "выкл"
-        if updated.inactivity_reminder_days == 0
-        else format_days_ru(updated.inactivity_reminder_days)
-    )
-    await notify_member_change(
-        runtime.bot,
-        auth_ctx.group.telegram_chat_id,
-        text=(
-            f"⚙️ <b>{html.escape(auth_ctx.user.display_name)}</b> обновил(а) настройки "
-            f"поездки <b>«{html.escape(updated.name)}»</b>:\n"
-            f"• часовой пояс: <code>{html.escape(updated.timezone)}</code>\n"
-            f"• напоминание о простое: <b>{reminder_label}</b>"
-        ),
-    )
+    trip_changes: list[str] = []
+    if before.name != updated.name:
+        trip_changes.append(
+            f"• название: «{html.escape(before.name)}» → <b>«{html.escape(updated.name)}»</b>"
+        )
+    if before.timezone != updated.timezone:
+        trip_changes.append(
+            f"• часовой пояс: <code>{html.escape(before.timezone)}</code> → "
+            f"<code>{html.escape(updated.timezone)}</code>"
+        )
+    if before.inactivity_reminder_days != updated.inactivity_reminder_days:
+        old_rem = (
+            "выкл"
+            if before.inactivity_reminder_days == 0
+            else format_days_ru(before.inactivity_reminder_days)
+        )
+        new_rem = (
+            "выкл"
+            if updated.inactivity_reminder_days == 0
+            else format_days_ru(updated.inactivity_reminder_days)
+        )
+        trip_changes.append(f"• напоминание о простое: {old_rem} → <b>{new_rem}</b>")
+
+    if trip_changes:
+        await notify_member_change(
+            runtime.bot,
+            auth_ctx.group.telegram_chat_id,
+            text=(
+                f"⚙️ <b>{html.escape(auth_ctx.user.display_name)}</b> обновил(а) настройки "
+                f"поездки <b>«{html.escape(updated.name)}»</b>:\n"
+                + "\n".join(trip_changes)
+            ),
+        )
     return await _build_trip_detail(repo, trip_id, auth_ctx)
 
 
@@ -602,13 +623,16 @@ async def update_member_api(
     auth_ctx = await _auth(request, group_id, x_telegram_init_data, require_admin=True)
     runtime = request.app.state.runtime
     repo: TripRepository = runtime.repo
-    await _require_trip_in_group(repo, group_id, trip_id)
+    trip = await _require_trip_in_group(repo, group_id, trip_id)
+
+    snapshot_before = await repo.get_trip_snapshot(trip_id)
+    old_member = next((m for m in snapshot_before.members if m.id == member_id), None)
 
     changes: list[str] = []
     updated_member_name = ""
     if payload.display_name is not None or payload.periods is not None:
         try:
-            updated_member, _ = await repo.update_member(
+            updated_member, updated_periods = await repo.update_member(
                 trip_id=trip_id,
                 trip_member_id=member_id,
                 display_name=payload.display_name,
@@ -623,10 +647,24 @@ async def update_member_api(
             raise _map_repo_error(exc) from exc
 
         updated_member_name = updated_member.display_name
-        if payload.display_name is not None:
-            changes.append(f"имя → <b>«{html.escape(updated_member.display_name)}»</b>")
+        if payload.display_name is not None and (
+            old_member is None or old_member.display_name != updated_member.display_name
+        ):
+            if old_member is not None:
+                changes.append(
+                    f"имя: «{html.escape(old_member.display_name)}» → "
+                    f"<b>«{html.escape(updated_member.display_name)}»</b>"
+                )
+            else:
+                changes.append(f"имя → <b>«{html.escape(updated_member.display_name)}»</b>")
         if payload.periods is not None:
-            changes.append("периоды участия")
+            summary = html.escape(
+                format_periods_summary(
+                    [(p.persons_x100, p.start_at, p.end_at) for p in updated_periods],
+                    trip.timezone,
+                )
+            )
+            changes.append(f"периоды участия ({summary})")
 
     if changes:
         await notify_member_change(
@@ -634,7 +672,7 @@ async def update_member_api(
             auth_ctx.group.telegram_chat_id,
             text=(
                 f"⚙️ <b>Админ {html.escape(auth_ctx.user.display_name)}</b> обновил(а) "
-                f"участника <b>{html.escape(updated_member_name)}</b>: {', '.join(changes)}."
+                f"участника <b>{html.escape(updated_member_name)}</b>: {'; '.join(changes)}."
             ),
         )
     return await _build_trip_detail(repo, trip_id, auth_ctx)
@@ -690,6 +728,7 @@ async def create_expense_api(
     if created:
         snapshot = await repo.get_trip_snapshot(trip_id)
         payer = next((m for m in snapshot.members if m.id == expense.payer_member_id), None)
+        by_id = {m.id: m.display_name for m in snapshot.members}
         await notify_expense_created(
             runtime.bot,
             auth_ctx.group.telegram_chat_id,
@@ -698,6 +737,8 @@ async def create_expense_api(
             payer_name=payer.display_name if payer else f"Member {expense.payer_member_id}",
             payer_user_id=payer.user_id if payer else -1,
             expense=expense,
+            timezone_name=snapshot.trip.timezone,
+            member_names=by_id,
         )
 
     return await _build_trip_detail(repo, trip_id, auth_ctx)
@@ -770,6 +811,8 @@ async def update_expense_api(
         new_expense=updated,
         old_payer_name=by_id.get(old_expense.payer_member_id, ""),
         new_payer_name=by_id.get(updated.payer_member_id, ""),
+        timezone_name=snapshot.trip.timezone,
+        member_names=by_id,
     )
 
     return await _build_trip_detail(repo, trip_id, auth_ctx)
@@ -829,6 +872,7 @@ async def delete_expense_api(
         is_foreign_admin_delete=not is_owner,
         expense=old_expense,
         payer_name=payer_name,
+        timezone_name=snapshot_before.trip.timezone,
     )
 
     return await _build_trip_detail(repo, trip_id, auth_ctx)

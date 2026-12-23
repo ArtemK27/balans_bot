@@ -1176,6 +1176,54 @@ button.ghost {
   gap: 10px;
 }
 
+.search-sort-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.search-sort-row > .search-field {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.sort-toggle-btn {
+  flex: 0 0 42px;
+  width: 42px;
+  min-width: 42px;
+  height: 42px;
+  min-height: 42px;
+  padding: 0;
+  border-radius: var(--radius-sm);
+  color: var(--hint);
+  background: var(--section-bg);
+  box-shadow: var(--shadow-card);
+}
+
+.sort-toggle-btn[aria-pressed="true"] {
+  color: var(--accent);
+  background: var(--accent-soft);
+  box-shadow: none;
+}
+
+.sort-link-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 28px;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  color: var(--hint);
+  background: var(--surface-muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.sort-link-btn[aria-pressed="true"] {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
 .search-field {
   position: relative;
   display: flex;
@@ -1581,6 +1629,22 @@ button[aria-expanded="true"] .expand-chevron {
   white-space: nowrap;
   overflow-wrap: normal;
   word-break: normal;
+}
+
+.card-custom-split {
+  position: relative;
+  overflow: hidden;
+}
+
+.card-custom-split::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 3px;
+  background: var(--accent);
+  pointer-events: none;
 }
 
 .expense-top {
@@ -2197,6 +2261,12 @@ legend {
   font-weight: 600;
 }
 
+.checkbox-list {
+  display: flex;
+  flex-direction: column;
+  margin-top: -2px;
+}
+
 .checkbox-row,
 .radio-row,
 .choice-row {
@@ -2206,6 +2276,15 @@ legend {
   min-height: 48px;
   padding-block: 9px;
   cursor: pointer;
+}
+
+.checkbox-row-all {
+  min-height: 44px;
+  padding-top: 6px;
+  padding-bottom: 10px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--separator);
+  font-weight: 600;
 }
 
 .choice-row > span {

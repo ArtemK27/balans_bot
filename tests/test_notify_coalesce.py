@@ -11,6 +11,7 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.methods import EditMessageText
 
 from backend.api import notify
+from backend.calc import ExpenseShareInput, SplitMode
 from backend.repository import ExpenseRow
 
 CHAT_ID = -100777
@@ -352,3 +353,223 @@ async def test_batch_collapses_into_expandable_blockquote_at_four_entries(fake_b
     fourth_text = fake_bot.edit_message_text.await_args_list[2].kwargs["text"]
     assert fourth_text.startswith("📝 <b>Артём</b> — изменения трат (4):\n<blockquote expandable>")
     assert fourth_text.endswith("</blockquote>")
+
+
+async def test_expense_updated_includes_date_and_split_diff(fake_bot) -> None:
+    member_names = {1: "Aleksey Kochetkov", 2: "Dmitry Petrov", 3: "Максим"}
+    old_exp = ExpenseRow(
+        id=10,
+        trip_id=1,
+        payer_member_id=3,
+        created_by_user_id=30,
+        amount_kopecks=13770_00,
+        description="кафе",
+        spent_at=1_784_346_540,  # 2026-07-18 13:49 Asia/Vladivostok
+        split_mode=SplitMode.BY_FAMILY_AUTO,
+        version=1,
+        shares=(),
+        receipt_photo_file_id=None,
+        idempotency_key=None,
+        source_message_id=None,
+        created_at=1_784_346_540,
+        updated_at=1_784_346_540,
+        deleted_at=None,
+        deleted_by_user_id=None,
+    )
+    new_exp = ExpenseRow(
+        id=10,
+        trip_id=1,
+        payer_member_id=3,
+        created_by_user_id=30,
+        amount_kopecks=13770_00,
+        description="кафе",
+        spent_at=1_784_346_540,
+        split_mode=SplitMode.SELECTED,
+        version=2,
+        shares=(
+            ExpenseShareInput(member_id=1, weight_x100=300),
+            ExpenseShareInput(member_id=2, weight_x100=300),
+        ),
+        receipt_photo_file_id=None,
+        idempotency_key=None,
+        source_message_id=None,
+        created_at=1_784_346_540,
+        updated_at=1_784_346_540,
+        deleted_at=None,
+        deleted_by_user_id=None,
+    )
+
+    with patch.object(notify, "_now", return_value=10.0):
+        await notify.notify_expense_updated(
+            fake_bot,
+            CHAT_ID,
+            actor_name="Aleksey Kochetkov",
+            actor_user_id=10,
+            is_foreign_admin_edit=True,
+            old_expense=old_exp,
+            new_expense=new_exp,
+            old_payer_name="Максим",
+            new_payer_name="Максим",
+            timezone_name="Asia/Vladivostok",
+            member_names=member_names,
+        )
+
+    sent_text = fake_bot.send_message.await_args.kwargs["text"]
+    assert "18.07" in sent_text
+    assert "13:49" in sent_text
+    assert "на всех → <b>выбранные (Aleksey, Dmitry)</b>" in sent_text
+
+
+async def test_expense_deleted_includes_date_and_created_includes_custom_split(fake_bot) -> None:
+    member_names = {1: "Aleksey", 2: "Dmitry"}
+    exp = ExpenseRow(
+        id=11,
+        trip_id=1,
+        payer_member_id=1,
+        created_by_user_id=10,
+        amount_kopecks=400_00,
+        description="стоянка",
+        spent_at=1_784_367_300,  # 2026-07-18 19:35 Asia/Vladivostok
+        split_mode=SplitMode.EXACT_AMOUNTS,
+        version=1,
+        shares=(
+            ExpenseShareInput(member_id=1, amount_kopecks=200_00),
+            ExpenseShareInput(member_id=2, amount_kopecks=200_00),
+        ),
+        receipt_photo_file_id=None,
+        idempotency_key=None,
+        source_message_id=None,
+        created_at=1_784_367_300,
+        updated_at=1_784_367_300,
+        deleted_at=None,
+        deleted_by_user_id=None,
+    )
+
+    with patch.object(notify, "_now", return_value=10.0):
+        await notify.notify_expense_created(
+            fake_bot,
+            CHAT_ID,
+            actor_name="Aleksey",
+            actor_user_id=10,
+            payer_name="Aleksey",
+            payer_user_id=10,
+            expense=exp,
+            timezone_name="Asia/Vladivostok",
+            member_names=member_names,
+        )
+        await notify.notify_expense_deleted(
+            fake_bot,
+            CHAT_ID,
+            actor_name="Aleksey",
+            actor_user_id=10,
+            is_foreign_admin_delete=False,
+            expense=exp,
+            payer_name="Aleksey",
+            timezone_name="Asia/Vladivostok",
+        )
+
+    first_text = fake_bot.send_message.await_args.kwargs["text"]
+    assert "точные суммы (Aleksey 200\u00a0₽, Dmitry 200\u00a0₽)" in first_text
+    batch_text = fake_bot.edit_message_text.await_args.kwargs["text"]
+    assert "18.07" in batch_text
+    assert "19:35" in batch_text
+
+
+async def test_selected_weight_change_and_period_time_and_capping(fake_bot) -> None:
+    member_names = {1: "Aleksey", 2: "Dmitry"}
+    old_exp = ExpenseRow(
+        id=12,
+        trip_id=1,
+        payer_member_id=1,
+        created_by_user_id=10,
+        amount_kopecks=1000_00,
+        description="кафе",
+        spent_at=1_784_346_540,
+        split_mode=SplitMode.SELECTED,
+        version=1,
+        shares=(
+            ExpenseShareInput(member_id=1, weight_x100=300),
+            ExpenseShareInput(member_id=2, weight_x100=200),
+        ),
+        receipt_photo_file_id=None,
+        idempotency_key=None,
+        source_message_id=None,
+        created_at=1_784_346_540,
+        updated_at=1_784_346_540,
+        deleted_at=None,
+        deleted_by_user_id=None,
+    )
+    new_exp = ExpenseRow(
+        id=12,
+        trip_id=1,
+        payer_member_id=1,
+        created_by_user_id=10,
+        amount_kopecks=1000_00,
+        description="кафе",
+        spent_at=1_784_346_540,
+        split_mode=SplitMode.SELECTED,
+        version=2,
+        shares=(
+            ExpenseShareInput(member_id=1, weight_x100=100),
+            ExpenseShareInput(member_id=2, weight_x100=100),
+        ),
+        receipt_photo_file_id=None,
+        idempotency_key=None,
+        source_message_id=None,
+        created_at=1_784_346_540,
+        updated_at=1_784_346_540,
+        deleted_at=None,
+        deleted_by_user_id=None,
+    )
+
+    with patch.object(notify, "_now", return_value=10.0):
+        await notify.notify_expense_updated(
+            fake_bot,
+            CHAT_ID,
+            actor_name="Aleksey",
+            actor_user_id=10,
+            is_foreign_admin_edit=False,
+            old_expense=old_exp,
+            new_expense=new_exp,
+            old_payer_name="Aleksey",
+            new_payer_name="Aleksey",
+            timezone_name="Asia/Vladivostok",
+            member_names=member_names,
+        )
+
+    sent_text = fake_bot.send_message.await_args.kwargs["text"]
+    assert "выбранные (Aleksey ×3, Dmitry ×2) → <b>выбранные (Aleksey ×1, Dmitry ×1)</b>" in sent_text
+
+    # Non-midnight period bounds include HH:MM
+    periods_text = notify.format_periods_summary(
+        [(200, 1_784_346_540, 1_784_367_300)],
+        "Asia/Vladivostok",
+        now_ts=1_784_346_540,
+    )
+    assert "18.07 13:49–18.07 19:35: 2 чел." == periods_text
+
+    # Capping prevents Telegram 4096-char overflow
+    many_names = {i: f"УчастникНомер{i}ОченьДлинноеИмя" for i in range(1, 40)}
+    many_shares = tuple(ExpenseShareInput(member_id=i, weight_x100=100) for i in range(1, 40))
+    big_exp = ExpenseRow(
+        id=13,
+        trip_id=1,
+        payer_member_id=1,
+        created_by_user_id=10,
+        amount_kopecks=1000_00,
+        description="большой",
+        spent_at=1_784_346_540,
+        split_mode=SplitMode.SELECTED,
+        version=1,
+        shares=many_shares,
+        receipt_photo_file_id=None,
+        idempotency_key=None,
+        source_message_id=None,
+        created_at=1_784_346_540,
+        updated_at=1_784_346_540,
+        deleted_at=None,
+        deleted_by_user_id=None,
+    )
+    capped = notify.format_split_summary(big_exp, many_names)
+    assert "… ещё " in capped
+    assert len(capped) < 350

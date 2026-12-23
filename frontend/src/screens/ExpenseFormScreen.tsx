@@ -547,6 +547,7 @@ function ExpenseEditor(props: ExpenseFormScreenProps) {
   const [showDateField, setShowDateField] = useState(false);
 
   const amountInputRef = useRef<HTMLInputElement>(null);
+  const selectAllRef = useRef<HTMLInputElement>(null);
   const autoAmountSynced = useRef(false);
   const lock = useRef(false);
   const mounted = useRef(true);
@@ -772,6 +773,19 @@ function ExpenseEditor(props: ExpenseFormScreenProps) {
     (pending !== null ||
       form.mode === "by_family_auto" ||
       form.mode === "selected");
+
+  const selectedCount = useMemo(() => {
+    const idSet = new Set(form.selectedIds);
+    return members.reduce((acc, m) => acc + (idSet.has(m.id) ? 1 : 0), 0);
+  }, [form.selectedIds, members]);
+  const allMembersSelected = members.length > 0 && selectedCount === members.length;
+  const someMembersSelected = selectedCount > 0 && selectedCount < members.length;
+
+  useEffect(() => {
+    if (selectAllRef.current) {
+      selectAllRef.current.indeterminate = someMembersSelected;
+    }
+  }, [someMembersSelected, form.mode]);
 
   const editable =
     trip.status === "active" &&
@@ -1399,30 +1413,31 @@ function ExpenseEditor(props: ExpenseFormScreenProps) {
                   )}
                 </div>
 
-                <div class="button-row">
-                  <button
-                    type="button"
-                    class="btn btn-ghost"
-                    onClick={() => {
-                      hapticImpact("light");
-                      change({ selectedIds: members.map((member) => member.id) });
-                    }}
-                  >
-                    Выбрать всех
-                  </button>
-                  <button
-                    type="button"
-                    class="btn btn-ghost"
-                    onClick={() => {
-                      hapticImpact("light");
-                      change({ selectedIds: [] });
-                    }}
-                  >
-                    Снять выбор
-                  </button>
-                </div>
+                <div class="checkbox-list">
+                  {members.length > 0 && (
+                    <label class="checkbox-row checkbox-row-all">
+                      <input
+                        ref={selectAllRef}
+                        type="checkbox"
+                        checked={allMembersSelected}
+                        onChange={() => {
+                          hapticImpact("light");
+                          change({
+                            selectedIds: allMembersSelected
+                              ? []
+                              : members.map((member) => member.id),
+                          });
+                        }}
+                      />
+                      <span class="grow">Выбрать все</span>
+                      {selectedCount > 0 && (
+                        <span class="muted text-small nowrap-chunk">
+                          {selectedCount} из {members.length}
+                        </span>
+                      )}
+                    </label>
+                  )}
 
-                <div>
                   {members.map((member) => {
                     const checked = form.selectedIds.includes(member.id);
                     const weight = distribution.weights[member.id] ??

@@ -298,6 +298,7 @@ export function ExpensesScreen(props: ExpensesScreenProps) {
 
   const [query, setQuery] = useState("");
   const [payer, setPayer] = useState<number | null>(null);
+  const [sortOrder, setSortOrder] = useState<"desc" | "asc">("desc");
 
   const [expanded, setExpanded] = useState<number | null>(
     initialExpenseId,
@@ -345,12 +346,12 @@ export function ExpensesScreen(props: ExpensesScreenProps) {
           (payer === null || expense.payer_member_id === payer) &&
           expense.description.toLowerCase().includes(text),
       )
-      .sort(
-        (a, b) =>
-          b.spent_at - a.spent_at ||
-          b.id - a.id,
+      .sort((a, b) =>
+        sortOrder === "desc"
+          ? b.spent_at - a.spent_at || b.id - a.id
+          : a.spent_at - b.spent_at || a.id - b.id,
       );
-  }, [expenses, payer, query, reviewOnly]);
+  }, [expenses, payer, query, reviewOnly, sortOrder]);
 
   const filteredTotal = useMemo(
     () =>
@@ -509,52 +510,91 @@ export function ExpensesScreen(props: ExpensesScreenProps) {
       </header>
 
       <div class="expenses-controls">
-        <div
-          class={
-            query.length > 0
-              ? "search-field has-clear"
-              : "search-field"
-          }
-        >
-          <svg
-            class="search-field-icon"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            aria-hidden="true"
+        <div class="search-sort-row">
+          <div
+            class={
+              query.length > 0
+                ? "search-field has-clear"
+                : "search-field"
+            }
           >
-            <circle cx="11" cy="11" r="7" />
-            <path d="m20 20-3.5-3.5" />
-          </svg>
+            <svg
+              class="search-field-icon"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <circle cx="11" cy="11" r="7" />
+              <path d="m20 20-3.5-3.5" />
+            </svg>
 
-          <input
-            type="search"
-            placeholder="Поиск по описанию"
-            aria-label="Поиск по описанию"
-            autoComplete="off"
-            value={query}
-            onInput={(event) => {
-              setQuery(event.currentTarget.value);
-              toggle(null);
-            }}
-          />
-
-          {query.length > 0 && (
-            <button
-              type="button"
-              class="search-clear"
-              aria-label="Очистить поиск"
-              onClick={() => {
-                setQuery("");
+            <input
+              type="search"
+              placeholder="Поиск по описанию"
+              aria-label="Поиск по описанию"
+              autoComplete="off"
+              value={query}
+              onInput={(event) => {
+                setQuery(event.currentTarget.value);
                 toggle(null);
               }}
-            >
+            />
+
+            {query.length > 0 && (
+              <button
+                type="button"
+                class="search-clear"
+                aria-label="Очистить поиск"
+                onClick={() => {
+                  setQuery("");
+                  toggle(null);
+                }}
+              >
+                <svg
+                  width="16"
+                  height="16"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M18 6 6 18M6 6l12 12" />
+                </svg>
+              </button>
+            )}
+          </div>
+
+          <button
+            type="button"
+            class="sort-toggle-btn"
+            aria-pressed={sortOrder === "asc"}
+            aria-label={
+              sortOrder === "desc"
+                ? "Сортировка: сначала новые. Переключить на старые"
+                : "Сортировка: сначала старые. Переключить на новые"
+            }
+            title={
+              sortOrder === "desc"
+                ? "Сначала новые"
+                : "Сначала старые"
+            }
+            onClick={() => {
+              hapticImpact("light");
+              setSortOrder((prev) => (prev === "desc" ? "asc" : "desc"));
+              toggle(null);
+            }}
+          >
+            {sortOrder === "desc" ? (
               <svg
-                width="16"
-                height="16"
+                width="19"
+                height="19"
                 viewBox="0 0 24 24"
                 fill="none"
                 stroke="currentColor"
@@ -563,10 +603,26 @@ export function ExpensesScreen(props: ExpensesScreenProps) {
                 stroke-linejoin="round"
                 aria-hidden="true"
               >
-                <path d="M18 6 6 18M6 6l12 12" />
+                <path d="M3 6h11M3 12h7M3 18h4" />
+                <path d="m17 18 3-3m-3 3-3-3m3 3V6" />
               </svg>
-            </button>
-          )}
+            ) : (
+              <svg
+                width="19"
+                height="19"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M3 6h4M3 12h7M3 18h11" />
+                <path d="m17 6 3 3m-3-3-3 3m3-3v12" />
+              </svg>
+            )}
+          </button>
         </div>
 
         <div
@@ -683,7 +739,11 @@ export function ExpensesScreen(props: ExpensesScreenProps) {
 
                   return (
                     <article
-                      class="card"
+                      class={
+                        expense.split_mode !== "by_family_auto"
+                          ? "card card-custom-split"
+                          : "card"
+                      }
                       key={expense.id}
                     >
                       <button

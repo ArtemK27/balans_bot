@@ -76,6 +76,12 @@ async def test_report_is_autonomous_escaped_and_handles_edge_cases(
     assert "Asia/Vladivostok" in html_out
     assert "6 000,50 ₽" in html_out
 
+    # No split-mode badges and no em-dashes in empty cells
+    assert "по составу" not in html_out
+    assert "выборочно" not in html_out
+    assert "точные суммы" not in html_out
+    assert ">—<" not in html_out
+
 
 async def test_report_renders_refund_badge_and_negative_shares(
     repo: TripRepository,

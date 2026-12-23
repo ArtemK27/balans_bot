@@ -356,7 +356,13 @@ function ArchivedExpense({
   }
 
   return (
-    <article class="card">
+    <article
+      class={
+        expense.split_mode !== "by_family_auto"
+          ? "card card-custom-split"
+          : "card"
+      }
+    >
       <button
         type="button"
         class="row"
@@ -538,6 +544,7 @@ function ArchiveDetail({
   const [downloadError, setDownloadError] = useState("");
   const [confirmReopen, setConfirmReopen] = useState(false);
   const [expandedId, setExpandedId] = useState<number | null>(null);
+  const [sortOrder, setSortOrder] = useState<"desc" | "asc">("desc");
   const [receiptExpense, setReceiptExpense] = useState<ExpenseDTO | null>(null);
 
   const downloadController = useRef<AbortController | null>(null);
@@ -559,6 +566,7 @@ function ArchiveDetail({
     setDetail(null);
     setError("");
     setExpandedId(null);
+    setSortOrder("desc");
     setReceiptExpense(null);
 
     async function load(): Promise<void> {
@@ -679,8 +687,10 @@ function ArchiveDetail({
       return [];
     }
 
-    const sorted = [...detail.expenses].sort(
-      (a, b) => b.spent_at - a.spent_at || b.id - a.id,
+    const sorted = [...detail.expenses].sort((a, b) =>
+      sortOrder === "desc"
+        ? b.spent_at - a.spent_at || b.id - a.id
+        : a.spent_at - b.spent_at || a.id - b.id,
     );
     const nowTs = Math.floor(Date.now() / 1000);
     const groups: Array<{
@@ -711,7 +721,7 @@ function ArchiveDetail({
     }
 
     return groups;
-  }, [detail]);
+  }, [detail, sortOrder]);
 
   return (
     <main class="screen">
@@ -1019,8 +1029,30 @@ function ArchiveDetail({
 
           <section class="section">
             <div class="section-heading">
-              <h2 class="section-title">Траты</h2>
-              <span class="badge badge-muted">{detail.expenses.length}</span>
+              <div class="inline">
+                <h2 class="section-title">Траты</h2>
+                <span class="badge badge-muted">{detail.expenses.length}</span>
+              </div>
+
+              {detail.expenses.length > 1 && (
+                <button
+                  type="button"
+                  class="sort-link-btn"
+                  aria-pressed={sortOrder === "asc"}
+                  aria-label={
+                    sortOrder === "desc"
+                      ? "Сначала новые. Переключить на старые"
+                      : "Сначала старые. Переключить на новые"
+                  }
+                  onClick={() => {
+                    hapticImpact("light");
+                    setSortOrder((prev) => (prev === "desc" ? "asc" : "desc"));
+                    setExpandedId(null);
+                  }}
+                >
+                  {sortOrder === "desc" ? "Новые ↓" : "Старые ↑"}
+                </button>
+              )}
             </div>
 
             {groupedByDay.length === 0 ? (

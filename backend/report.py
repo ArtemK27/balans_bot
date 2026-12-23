@@ -16,13 +16,6 @@ from backend.calc import (
 )
 from backend.repository import TripSnapshot
 
-_MODE_LABELS: dict[SplitMode, str] = {
-    SplitMode.BY_FAMILY_AUTO: "по составу",
-    SplitMode.SELECTED: "выборочно",
-    SplitMode.CUSTOM_WEIGHTS: "веса",
-    SplitMode.EXACT_AMOUNTS: "точные суммы",
-}
-
 
 def render_balans_html(snapshot: TripSnapshot, calc: TripCalculation) -> str:
     """Render a standalone, mobile-friendly HTML report for a trip."""
@@ -85,12 +78,12 @@ def render_balans_html(snapshot: TripSnapshot, calc: TripCalculation) -> str:
         dt_str = html.escape(format_timestamp(exp.spent_at, trip.timezone))
         desc_safe = html.escape(exp.description)
         is_refund = exp.amount_kopecks < 0
-        badge_parts = [f"<span class='badge'>{html.escape(_MODE_LABELS[exp.split_mode])}</span>"]
+        badge_parts: list[str] = []
         if is_refund:
             badge_parts.append("<span class='badge refund'>возврат</span>")
         if exp.receipt_photo_file_id:
             badge_parts.append("<span class='badge receipt'>чек</span>")
-        badges = " ".join(badge_parts)
+        badges_html = f" <div class='badges'>{' '.join(badge_parts)}</div>" if badge_parts else ""
 
         paid_cells: list[str] = []
         share_cells: list[str] = []
@@ -101,19 +94,19 @@ def render_balans_html(snapshot: TripSnapshot, calc: TripCalculation) -> str:
                     f"<td class='{paid_cls}'>{html.escape(format_rubles(exp.amount_kopecks, with_currency=False))}</td>"
                 )
             else:
-                paid_cells.append("<td class='num empty'>—</td>")
+                paid_cells.append("<td class='num empty'></td>")
 
             member_share = alloc.allocations.get(m.id, 0)
             if exp.split_mode == SplitMode.EXACT_AMOUNTS:
-                weight_text = "точно" if member_share != 0 else "—"
+                weight_text = "точно" if member_share != 0 else ""
             else:
                 w = alloc.weights_x100.get(m.id, 0)
-                weight_text = format_persons(w) if w > 0 else "—"
+                weight_text = format_persons(w) if w > 0 else ""
 
             share_text = (
                 format_rubles(member_share, with_currency=False)
                 if member_share != 0
-                else "—"
+                else ""
             )
             share_cells.append(
                 f"<td class='num weight'>{html.escape(weight_text)}</td>"
@@ -123,7 +116,7 @@ def render_balans_html(snapshot: TripSnapshot, calc: TripCalculation) -> str:
         expense_rows.append(
             "<tr>"
             f"<td class='date'>{dt_str}</td>"
-            f"<td class='desc'>{desc_safe} <div class='badges'>{badges}</div></td>"
+            f"<td class='desc'>{desc_safe}{badges_html}</td>"
             f"{''.join(paid_cells)}"
             f"{''.join(share_cells)}"
             "</tr>"
